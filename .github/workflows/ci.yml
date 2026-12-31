@@ -316,9 +316,8 @@ jobs:
           sha256sum /home/tester/.ssh/config | cut -d' ' -f1 > /tmp/precious.sha
           chown -R tester:tester "$C" /home/tester/.ssh
 
-      - name: Install mise (as tester)
-        run: sudo -u tester -H bash -lc 'curl -fsSL https://mise.run | sh'
-
+      # No step installs mise here: install.sh does, as on a new machine. A separate
+      # one hid that mise.run can pick a release below MISE_MIN_VERSION.
       - name: install.sh — first run
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

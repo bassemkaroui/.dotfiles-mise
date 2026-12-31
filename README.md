@@ -28,7 +28,8 @@ otherwise rather than half-deploy.
 
 `install.sh` does, in order:
 
-1. Installs mise if missing (`curl https://mise.run | sh`), and refuses an existing one older
+1. Installs mise if missing (`curl https://mise.run | sh`, then the exact minimum if that chose an
+   older release), and refuses an existing one older
    than 2026.12.22 — older releases silently ignore parts of this config instead of failing.
    It does not upgrade mise for you: `mise self-update`, then re-run.
 2. Passes on a GitHub token if one is at hand (`$MISE_GITHUB_TOKEN` → `$GITHUB_TOKEN` →

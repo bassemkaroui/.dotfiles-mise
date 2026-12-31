@@ -46,12 +46,6 @@ CONF="${XDG_CONFIG_HOME:-$HOME/.config}/mise"
       targets ~/.config/mise literally. Unset XDG_CONFIG_HOME or edit those entries."
 
 # ── 1. mise itself ────────────────────────────────────────────────────────────
-if ! command -v mise &>/dev/null && [[ ! -x "$HOME/.local/bin/mise" ]]; then
-    info "Installing mise..."
-    curl -fsSL https://mise.run | sh
-fi
-export PATH="$HOME/.local/bin:$PATH"
-
 # An EXISTING mise is kept as it is, so check it is new enough. An older one does
 # not reject what it does not know, it silently drops it or aborts mid-run:
 # `optional` repos (12.4), `--skip-dirty`, which step 7 passes, doctor `depends`
@@ -61,12 +55,31 @@ export PATH="$HOME/.local/bin:$PATH"
 # a package-manager install).
 # Keep in step with the `mise-version` check in mise/config.toml.
 MISE_MIN_VERSION="2026.12.22"
-mise_version="$(mise --version 2>/dev/null | cut -d' ' -f1)"
-if [[ -z "$mise_version" ||
-    "$(printf '%s\n' "$MISE_MIN_VERSION" "$mise_version" | sort -V | head -n1)" != "$MISE_MIN_VERSION" ]]; then
+mise_too_old() {
+    mise_version="$(mise --version 2>/dev/null | cut -d' ' -f1)"
+    [[ -z "$mise_version" ||
+        "$(printf '%s\n' "$MISE_MIN_VERSION" "$mise_version" | sort -V | head -n1)" != "$MISE_MIN_VERSION" ]]
+}
+fresh_mise=0
+if ! command -v mise &>/dev/null && [[ ! -x "$HOME/.local/bin/mise" ]]; then
+    info "Installing mise..."
+    curl -fsSL https://mise.run | sh
+    fresh_mise=1
+fi
+export PATH="$HOME/.local/bin:$PATH"
+# mise.run picks the newest release at least 24h old, so for a day after the
+# minimum is raised to a new release a fresh machine would get one below it. Ask
+# for the minimum by name then; only for a mise this script just installed.
+if ((fresh_mise)) && mise_too_old; then
+    info "mise.run chose $mise_version; installing the required $MISE_MIN_VERSION..."
+    curl -fsSL https://mise.run | MISE_VERSION="v$MISE_MIN_VERSION" sh
+    hash -r
+fi
+if mise_too_old; then
     die "mise ${mise_version:-(unknown)} is older than $MISE_MIN_VERSION, which this config needs —
       older releases silently ignore parts of it rather than failing.
-      Update it (mise self-update, or your package manager), then re-run."
+      Update it (mise self-update, or your package manager), then re-run. A release
+      under 24h old also needs: mise self-update --minimum-release-age 0s"
 fi
 
 # ── 1b. Work around libcurl-gnutls + HTTP/2 before any cloning ────────────────

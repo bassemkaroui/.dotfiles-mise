@@ -18,7 +18,7 @@ require("bunny"):setup({
 	hops = {
 		{ key = "~", path = "~",           desc = "Home" },
 		{ key = "c", path = "~/.config",   desc = "Config" },
-		{ key = "f", path = "~/.dotfiles", desc = "Dotfiles" },
+		{ key = "f", path = "~/.dotfiles-mise", desc = "Dotfiles" },
 		{ key = "p", path = "~/projects",  desc = "Projects" },
 		{ key = "d", path = "~/Downloads", desc = "Downloads" },
 		{ key = "D", path = "~/Documents", desc = "Documents" },

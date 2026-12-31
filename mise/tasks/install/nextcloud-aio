@@ -16,7 +16,7 @@ source "$LIB/profile.sh"
 # and checked by the nextcloud-aio-* doctor checks (`mise doctor project`).
 #
 # A task and not a [bootstrap.compose] project, for three reasons:
-#   1. Compose projects converge at bootstrap step 7; Docker arrives at step 17
+#   1. Compose projects converge before dotfiles; Docker arrives with the tasks
 #      (install:docker — vendor apps stay tasks). With Docker absent the compose
 #      step fails "refusing unsafe change" and aborts the run before dotfiles,
 #      tools and this whole chain — measured on 2026.9.14 and 9.15. A fresh
@@ -70,6 +70,16 @@ case "$rc" in
     *) skip "Tailscale is not connected — join the tailnet (sudo tailscale up), then re-run" ;;
 esac
 
+# AIO saves the data directory when it is first created, and a disk that is not
+# mounted then would leave the files on the root one.
+if [[ -n "${NEXTCLOUD_DATADIR:-}" ]]; then
+    [[ "$NEXTCLOUD_DATADIR" == /* ]] || skip "NEXTCLOUD_DATADIR=$NEXTCLOUD_DATADIR must be an absolute path"
+    while IFS= read -r mount; do
+        [[ "$mount" != / && "$NEXTCLOUD_DATADIR/" == "${mount%/}"/* ]] || continue
+        mountpoint -q "$mount" || skip "NEXTCLOUD_DATADIR is on $mount, which is not mounted"
+    done < <(findmnt --fstab --noheadings --list --output TARGET 2>/dev/null || true)
+fi
+
 # ─── The mastercontainer ─────────────────────────────────────────────────────
 
 STATE="$(python3 "$HELPER" state)"
@@ -98,32 +108,28 @@ esac
 # says exactly that, but needs systemd 256; noble ships 255).
 
 if [[ -n "${NEXTCLOUD_DATADIR:-}" ]]; then
-    if [[ "$NEXTCLOUD_DATADIR" != /* ]]; then
-        warn "NEXTCLOUD_DATADIR=$NEXTCLOUD_DATADIR must be an absolute path (AIO rejects anything else)"
+    # findmnt --target needs an existing path, and the datadir may not exist yet.
+    probe="$NEXTCLOUD_DATADIR"
+    while [[ ! -e "$probe" ]]; do probe="$(dirname "$probe")"; done
+    MOUNT="$(findmnt -n -o TARGET --target "$probe" 2>/dev/null || true)"
+    DROPIN=/etc/systemd/system/docker.service.d/nextcloud-datadir.conf
+    if [[ -z "$MOUNT" || "$MOUNT" == / ]]; then
+        ok "NEXTCLOUD_DATADIR=$NEXTCLOUD_DATADIR is on the root filesystem — no mount to wait for"
     else
-        # findmnt --target needs an existing path, and the datadir may not exist yet.
-        probe="$NEXTCLOUD_DATADIR"
-        while [[ ! -e "$probe" ]]; do probe="$(dirname "$probe")"; done
-        MOUNT="$(findmnt -n -o TARGET --target "$probe" 2>/dev/null || true)"
-        DROPIN=/etc/systemd/system/docker.service.d/nextcloud-datadir.conf
-        if [[ -z "$MOUNT" || "$MOUNT" == / ]]; then
-            ok "NEXTCLOUD_DATADIR=$NEXTCLOUD_DATADIR is on the root filesystem — no mount to wait for"
-        else
-            UNIT="$(systemd-escape --path --suffix=mount "$MOUNT")"
-            WANT="# Managed by install:nextcloud-aio (~/.dotfiles-mise): NEXTCLOUD_DATADIR
+        UNIT="$(systemd-escape --path --suffix=mount "$MOUNT")"
+        WANT="# Managed by install:nextcloud-aio (~/.dotfiles-mise): NEXTCLOUD_DATADIR
 # ($NEXTCLOUD_DATADIR) lives on $MOUNT; start Docker only after it is mounted.
 [Unit]
 After=$UNIT"
-            if [[ "$(cat "$DROPIN" 2>/dev/null)" == "$WANT" ]]; then
-                ok "Docker starts after $UNIT (NEXTCLOUD_DATADIR=$NEXTCLOUD_DATADIR)"
-            elif sudo_ok \
-                && sudo -n mkdir -p "$(dirname "$DROPIN")" \
-                && printf '%s\n' "$WANT" | sudo -n tee "$DROPIN" >/dev/null \
-                && sudo -n systemctl daemon-reload; then
-                ok_changed "Docker now starts after $UNIT ($DROPIN)"
-            else
-                warn "Could not write $DROPIN — without it Docker may start before $MOUNT is mounted at boot"
-            fi
+        if [[ "$(cat "$DROPIN" 2>/dev/null)" == "$WANT" ]]; then
+            ok "Docker starts after $UNIT (NEXTCLOUD_DATADIR=$NEXTCLOUD_DATADIR)"
+        elif sudo_ok \
+            && sudo -n mkdir -p "$(dirname "$DROPIN")" \
+            && printf '%s\n' "$WANT" | sudo -n tee "$DROPIN" >/dev/null \
+            && sudo -n systemctl daemon-reload; then
+            ok_changed "Docker now starts after $UNIT ($DROPIN)"
+        else
+            warn "Could not write $DROPIN — without it Docker may start before $MOUNT is mounted at boot"
         fi
     fi
 fi

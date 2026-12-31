@@ -28,14 +28,10 @@ else
     tmp="$(mktemp -d)"
     trap 'rm -rf "$tmp"' EXIT
 
-    # Nerd Fonts release zips are on GitHub; gh_curl attaches a token when one
-    # is around so a rate-limited machine still gets its font.
-    # --connect-timeout/--max-time: this is the only network call in the
-    # [tasks.bootstrap] chain, and without them a blackholed (DROP, not REJECT)
-    # network stalls at the kernel default per attempt — four times over, with
-    # --retry 3 — while a stalled mid-transfer read never times out at all. An
-    # unattended `mise bootstrap` would hang here indefinitely.
-    if gh_curl -fSL --retry 3 --retry-delay 2 --retry-all-errors \
+    # No token: this is a public file, and an expired token turns it into a 401.
+    # The timeouts matter because this runs unattended, where a dead connection
+    # would otherwise hang the bootstrap.
+    if curl -fSL --retry 3 --retry-delay 2 --retry-all-errors \
         --connect-timeout 10 --max-time 300 \
         -o "$tmp/FiraCode.zip" \
         "https://github.com/ryanoasis/nerd-fonts/releases/latest/download/FiraCode.zip"; then
@@ -45,14 +41,14 @@ else
         # step in the bootstrap chain.
         extracted=false
         if have unzip; then
-            if unzip -o "$tmp/FiraCode.zip" "FiraCodeNerdFont-Medium.ttf" -d "$FONT_DIR" \
-                || unzip -o "$tmp/FiraCode.zip" -d "$FONT_DIR"; then
+            if unzip -o "$tmp/FiraCode.zip" "FiraCodeNerdFont-Medium.ttf" -d "$tmp/fonts" \
+                || unzip -o "$tmp/FiraCode.zip" -d "$tmp/fonts"; then
                 extracted=true
             fi
         elif have python3; then
             # unzip is a [bootstrap.packages] entry, so this only matters on a
             # machine where apt was unavailable.
-            if python3 - "$tmp/FiraCode.zip" "$FONT_DIR" <<'PY'; then
+            if python3 - "$tmp/FiraCode.zip" "$tmp/fonts" <<'PY'; then
 import sys, zipfile
 with zipfile.ZipFile(sys.argv[1]) as z:
     names = [n for n in z.namelist() if "FiraCodeNerdFont-Medium.ttf" in n] or z.namelist()
@@ -66,6 +62,9 @@ PY
         fi
         [[ "$extracted" == true ]] \
             || skip "The downloaded FiraCode archive could not be extracted — re-run: mise run setup:fonts"
+        # Unpacked aside and moved: an interrupted extraction must not leave half a
+        # font where the check above would take it for an installed one.
+        find "$tmp/fonts" -name '*.ttf' -exec mv -f -t "$FONT_DIR" {} +
         # `|| true`: the last command of an && list is NOT exempt from set -e,
         # so a non-zero fc-cache (unwritable ~/.cache/fontconfig, corrupt cache)
         # exited this task and aborted every later step of [tasks.bootstrap] —
@@ -104,8 +103,13 @@ if have gnome-terminal; then
             if [[ "$current" == "${NERD_FONT} ${NERD_FONT_SIZE}" ]]; then
                 ok "GNOME Terminal profile ${p} already using ${NERD_FONT}"
             else
-                dconf write "$key" "'${NERD_FONT} ${NERD_FONT_SIZE}'"
-                dconf write "/org/gnome/terminal/legacy/profiles:/:${p}/use-system-font" "false"
+                # Fails when the session bus address is stale, as in a tmux
+                # session that outlived its desktop login.
+                if ! dconf write "$key" "'${NERD_FONT} ${NERD_FONT_SIZE}'" \
+                    || ! dconf write "/org/gnome/terminal/legacy/profiles:/:${p}/use-system-font" "false"; then
+                    warn "dconf could not set the font for profile ${p} — re-run from a desktop session"
+                    continue
+                fi
                 # dconf exits 0 even when it had nowhere to persist the write
                 # (verified in a fake-$HOME sandbox: write succeeds, read-back
                 # is empty, the real database is untouched — dconf resolves its
@@ -126,8 +130,8 @@ fi
 if have alacritty; then
     cfg="$HOME/.config/alacritty/alacritty.toml"
     mkdir -p "$(dirname "$cfg")"
-    if [[ -f "$cfg" ]] && grep -q 'family' "$cfg" 2>/dev/null; then
-        current="$(grep 'family' "$cfg" | head -1 | sed 's/.*"\(.*\)".*/\1/')"
+    if [[ -f "$cfg" ]] && grep -q '^[[:space:]]*family = ' "$cfg" 2>/dev/null; then
+        current="$(grep '^[[:space:]]*family = ' "$cfg" | head -1 | sed 's/.*"\(.*\)".*/\1/')"
         if [[ "$current" == "$NERD_FONT" ]]; then
             ok "Alacritty already using ${NERD_FONT}"
         else
@@ -139,8 +143,12 @@ if have alacritty; then
             sed -i "0,/^[[:space:]]*family = .*/s//family = \"${NERD_FONT}\"/" "$cfg"
             ok_changed "Set font in Alacritty config"
         fi
+    elif [[ -f "$cfg" ]] && grep -q 'font' "$cfg"; then
+        # An inline table, or a [font] table without a family. Appending another
+        # one would be a duplicate, which makes the whole file invalid.
+        grep -qF "$NERD_FONT" "$cfg" || warn "Set the font in $cfg by hand: $NERD_FONT"
     else
-        printf '\n[font.normal]\nfamily = "%s"\nsize = %s\n' "$NERD_FONT" "$NERD_FONT_SIZE" >>"$cfg"
+        printf '\n[font]\nsize = %s\nnormal = { family = "%s" }\n' "$NERD_FONT_SIZE" "$NERD_FONT" >>"$cfg"
         ok_changed "Set font in Alacritty config"
     fi
 fi

@@ -19,28 +19,12 @@ require_profile gnome
 MANIFEST="$HOME/.local/share/gnome-extensions/manifest.txt"
 SETTINGS="$HOME/.local/share/gnome-extensions/extension-settings.dconf"
 
-# The OLD repos are the rollback path for this migration, and on a machine that
-# has not been cut over yet ~/.local/share/gnome-extensions is a live stow
-# symlink into ~/.dotfiles-custom. Writing through it — and worse, committing
-# there — would edit the very state the rollback depends on. Same refusal as
-# setup:repo-links, extended to the custom repo.
-OLD_REPOS=("${DOTFILES_OLD_REPO:-$HOME/.dotfiles}" "${DOTFILES_OLD_CUSTOM_REPO:-$HOME/.dotfiles-custom}")
-
 have gnome-shell gnome-extensions || skip "GNOME Shell is not installed on this machine"
 have dconf || skip "dconf is not installed — cannot dump extension settings"
 [[ -e "$MANIFEST" ]] || skip "No manifest at $MANIFEST — nothing to update (deploy the custom repo first)"
 
 MANIFEST_REAL="$(readlink -f "$MANIFEST")"
 SETTINGS_REAL="$(readlink -f "$SETTINGS")"
-
-for old in "${OLD_REPOS[@]}"; do
-    [[ -d "$old" ]] || continue
-    old_real="$(readlink -f "$old")"
-    if [[ "$MANIFEST_REAL" == "$old_real"/* || "$SETTINGS_REAL" == "$old_real"/* ]]; then
-        warn "$MANIFEST resolves into the old repo ($old) — refusing to write there"
-        skip "That repo is this migration's rollback path; cut over first (MIGRATION.md)"
-    fi
-done
 
 ok "Writing to $(dirname "$MANIFEST_REAL")/"
 
@@ -122,6 +106,10 @@ fi
 
 git -C "$git_root" add -- "$MANIFEST_REAL" "$SETTINGS_REAL" \
     || skip "git add refused those paths in $git_root (ignored there?) — commit by hand"
-git -C "$git_root" commit -m "gnome-extensions: update manifest and settings" >/dev/null \
-    || warn "git commit failed in $git_root (nothing staged, or a hook refused)"
-ok_changed "Committed the update in $git_root"
+# With the paths, so that whatever else is staged there stays staged.
+if git -C "$git_root" commit -m "gnome-extensions: update manifest and settings" \
+    -- "$MANIFEST_REAL" "$SETTINGS_REAL" >/dev/null; then
+    ok_changed "Committed the update in $git_root"
+else
+    warn "git commit failed in $git_root (see above) — the update is staged, not committed"
+fi

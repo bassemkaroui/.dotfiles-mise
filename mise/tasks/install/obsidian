@@ -25,9 +25,8 @@ DO_UPDATE="${usage_update:-false}"
 CURRENT="$(obsidian_installed_version)"
 [[ -n "$CURRENT" ]] && ok "Obsidian installed: $CURRENT"
 
-obsidian_fetch_release || skip "Could not reach the GitHub releases API"
-LATEST="$(obsidian_latest_version)"
-[[ -n "$LATEST" ]] || skip "Could not determine the latest Obsidian version"
+obsidian_find_latest
+LATEST="$OBSIDIAN_LATEST"
 ok "Latest Obsidian release: $LATEST"
 
 if [[ -n "$CURRENT" ]]; then
@@ -43,7 +42,7 @@ if [[ -n "$CURRENT" ]]; then
     info "Upgrading Obsidian $CURRENT → $LATEST ..."
 fi
 
-obsidian_install_appimage "$LATEST" "$(obsidian_appimage_url)"
+obsidian_install_appimage "$LATEST"
 
 [[ -x "$OBSIDIAN_BIN" ]] || fail "Obsidian install finished but $OBSIDIAN_BIN is not executable"
 ok "Obsidian ready: $OBSIDIAN_BIN ($(obsidian_installed_version))"

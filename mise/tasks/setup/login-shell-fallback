@@ -8,11 +8,11 @@ TASK_NAME="setup:login-shell-fallback"
 # shellcheck source=../lib/profile.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../lib/profile.sh"
 
-# [bootstrap.user].login_shell already tried the chsh/usermod route. It cannot
+# Tries sudo chsh, sudo usermod and an interactive chsh first. None of them can
 # work for NSS-managed accounts (Google Cloud OS Login, LDAP, SSSD): those users
 # aren't in /etc/passwd at all, and chsh/usermod only edit /etc/passwd. It also
 # fails on locked-down hosts where chsh PAM-prompts and nobody is watching.
-# This is the old repo's Method 4 (setup:zsh Phase 2), kept as the last resort.
+# `exec zsh` from ~/.bash_profile is the last resort for those.
 #
 # Caveat inherited from the old repo: `exec zsh` only covers TTY/SSH logins.
 # Graphical terminal emulators read the shell from /etc/passwd, so on a desktop
@@ -72,7 +72,7 @@ fi
 # Rung 3: plain chsh. It PAM-prompts, so it is only offered at a terminal —
 # which a chained task does have when the user runs `mise bootstrap` from one.
 if [[ "$NSS_ONLY" == false && -t 0 ]] && command -v chsh &>/dev/null; then
-    info "Trying chsh (it will ask for your password; Ctrl-C to skip)"
+    info "Trying chsh (it asks for your password; press Enter on an empty one to skip)"
     if chsh -s "$ZSH_PATH"; then
         ok_changed "Login shell changed to $ZSH_PATH via chsh"
         exit 0

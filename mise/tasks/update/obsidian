@@ -37,9 +37,8 @@ if [[ -z "$CURRENT" ]]; then
 fi
 ok "Obsidian installed: $CURRENT"
 
-obsidian_fetch_release || skip "Could not reach the GitHub releases API"
-LATEST="$(obsidian_latest_version)"
-[[ -n "$LATEST" ]] || skip "Could not determine the latest Obsidian version"
+obsidian_find_latest
+LATEST="$OBSIDIAN_LATEST"
 
 if [[ "$CURRENT" == "$LATEST" ]]; then
     ok "Obsidian is up to date ($CURRENT)"
@@ -52,5 +51,5 @@ if [[ "$CHECK" == "true" ]]; then
 fi
 
 info "Updating Obsidian $CURRENT → $LATEST"
-obsidian_install_appimage "$LATEST" "$(obsidian_appimage_url)"
+obsidian_install_appimage "$LATEST"
 ok "Obsidian updated to $(obsidian_installed_version)"

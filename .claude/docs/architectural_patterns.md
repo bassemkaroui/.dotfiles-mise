@@ -54,25 +54,27 @@ Five touchpoints, and the lint only catches one of them:
 ## 2. One key, one file
 
 No `[dotfiles]` target, `[bootstrap.repos]` path, tool, var or task may be declared in two
-loadable config files — and, since mise 2026.8.x, no managed file, directory, group, user,
-service, Compose project or firewall key either. They are convergent singletons with the same
-undefined precedence, so the lint covers them from before the first entry exists.
+loadable config files — and no managed file, directory, group, user, service, Compose project or
+firewall key either.
 
-This is not tidiness. mise's same-key precedence across sibling global configs is genuinely
-inconsistent — two tests disagreed with each other and with the documented hierarchy. Rather
-than depend on an order that isn't stable, the repo makes collisions impossible and has
-`scripts/lint-config.py` fail the build on one. It runs in two modes:
+When this was written, mise's precedence between sibling files was inconsistent. On 2026.12.22 it is
+consistent (`mise_behaviours.md` 1), and the rule stays for committed files because it keeps one
+place to look. A machine's own `config.local.toml` and `config.<profile>.local.toml` are the
+exception: they exist to override, so the lint prints those as `override:` and passes.
+`scripts/lint-config.py` runs in two modes:
 
-- **repo mode** — every `mise/config*.toml`, plus a stat of every `[dotfiles]` source (mise
-  silently ignores a missing *sourceless* entry, so nothing else would tell you)
+- **repo mode** — every `mise/config*.toml`, plus a stat of every `[dotfiles]` source (one missing
+  file aborts the whole apply)
 - **`--live`** — loads the repo's keys as a baseline, then scans the machine's
   `~/.config/mise/conf.d/`, so a companion repo colliding with the main one is caught rather
-  than silently resolved
+  than silently resolved. With `--owner DIR` it exits 1 only when a file under DIR is at fault, which
+  is how `setup:custom-hookup` avoids blaming the companion for someone else's file
 
 The other checks it carries: self-management invariants, no relative `[dotfiles]` **or**
 `[bootstrap.files]` sources, and sanity for every `[dotfiles]` value mise would drop with a mere
 warning — `mode`, `manifest` and `permissions` — plus the profile registry described above.
-`[doctor.checks]` names are a collision namespace too.
+`[doctor.checks]` names are a collision namespace too. It also checks that every task a chain names
+exists, that `min_version` equals install.sh's, and that the lockfiles hold only declared tools.
 
 ---
 
@@ -82,6 +84,8 @@ warning — `mode`, `manifest` and `permissions` — plus the profile registry d
 
 ```toml
 "~/.config/mise/config*.toml" = { source = "~/.dotfiles-mise/mise/config*.toml", mode = "symlink" }
+"~/.config/mise/mise*.lock"   = { source = "~/.dotfiles-mise/mise/mise*.lock",   mode = "symlink" }
+"~/.config/mise/locks"        = { source = "~/.dotfiles-mise/mise/locks",        mode = "symlink" }
 "~/.config/mise/tasks"        = { source = "~/.dotfiles-mise/mise/tasks",        mode = "symlink" }
 ```
 
@@ -94,8 +98,9 @@ and an optional `config.local.toml` be genuinely machine-local — outside the r
 gitignore — while still loading normally. Making it a whole-directory symlink would drag
 per-machine state into a shared repo, which is the mistake the predecessor made.
 
-The chicken-and-egg of a first run (mise must find the config before the config is linked) is
-broken by `install.sh` alone; afterwards nothing needs an environment variable.
+mise reads its config files once, at startup, so a profile file has to be linked before the bootstrap
+that uses it. `lib/deploy.sh`'s `link_mise_config` makes the same links beforehand, for `install.sh`,
+`setup:profiles` and the sandbox. One bootstrap is then enough.
 
 ---
 
@@ -104,22 +109,16 @@ broken by `install.sh` alone; afterwards nothing needs an environment variable.
 `[tasks.bootstrap]` is the chain of file tasks that run after packages, repos, dotfiles and
 tools. A member that exits non-zero **aborts every later member**.
 
-That single fact dictates the whole shape:
+So the chain has two halves. What every machine needs runs first, one strict step each: a machine
+without its companion repo or its links should stop and say so. Everything else goes through
+`setup:optional`, which runs the tasks one by one, continues past a failure, and exits 1 at the end
+with the list. One bad download costs one app, and the bootstrap still does not look clean.
 
-1. **Wiring first** — `setup:custom-hookup` (the companion repo, whose data later steps read),
-   `setup:repo-links`, `update:tmux-local`.
-2. **What every machine needs, headless included** — `setup:completions`, `setup:git-signing`,
-   `setup:login-shell-fallback`.
-3. **The one interactive step**, `setup:p10k-icon --if-unanswered`, guarded so it asks at most
-   once per machine and only at a terminal.
-4. **Vendor apt repos** — `setup:apt-repos`, one pass, one `apt-get update`.
-5. **Profile-gated installs**, last, where a bad day costs only themselves.
-
-And it dictates the error convention in `lib/profile.sh`:
+The error convention in `lib/profile.sh`:
 
 - **`fail`** — "this machine is in a state I refuse to guess about". Rare.
 - **`skip`** — warn and exit 0. Everything environmental: no network, no sudo, no desktop
-  session, no upstream asset for this release. The bootstrap continues.
+  session, no upstream asset for this release.
 
 **No prompts in the chain.** A chained task *does* inherit the terminal when the user runs
 `mise bootstrap` from one — an earlier claim to the contrary was a testing artefact — but any
@@ -153,7 +152,7 @@ The two failure modes that force this:
   `phase = "pre-packages"` `[bootstrap.files]`: mise now refreshes the lists for it, but a
   broken vendor repo still fails the whole step on every run, distro packages included, and the
   files need root before anything else runs (behaviour 44).
-- **A failing `[bootstrap.repos]` clone aborts the bootstrap at step 3**, so the private
+- **A failing `[bootstrap.repos]` clone aborts the bootstrap** unless it is `optional`, so the private
   companion repo is cloned by `setup:custom-hookup`, which can decline and carry on.
 
 `[bootstrap.user]` is declared **nowhere** for the same reason: it runs one PAM-prompting `chsh`
@@ -168,8 +167,8 @@ rule (`[bootstrap.files]`) and the `i2c` group (`[bootstrap.groups]`). Both now 
 repair drift silently.
 
 The price is the failure shape. A task gates on `sudo_ok` and `skip`s, so a machine that cannot
-elevate loses that one step. These sections instead **fail closed and abort the run**, at steps 0
-and 3, before dotfiles and tools; `system_packages.sudo = false` does not soften it. Measured, not
+elevate loses that one step. These sections instead **fail closed and abort the run**, before
+dotfiles and tools; `system_packages.sudo = false` does not soften it. Measured, not
 assumed — see `mise_behaviours.md` 32.
 
 That is acceptable here for one reason: with a terminal, mise logs the command and prompts once,
@@ -191,7 +190,7 @@ documents no file or variable for them. The pattern used instead:
   checklist until setup is done, and compared read-only by `[doctor.checks]`.
 
 The declarative alternatives were measured and rejected: a `[bootstrap.compose]` project kills a
-fresh machine's first bootstrap at step 7, before Docker exists (behaviour 45), and a
+fresh machine's first bootstrap, before Docker exists (behaviour 45), and a
 `[bootstrap.secrets]` input makes every full bootstrap fail while its variable is unset
 (behaviour 46).
 
@@ -244,12 +243,8 @@ aborts the entire apply, taking unrelated symlink entries with it.
 `~/.claude`, `~/.ssh`) so live tokens and keys cannot land in the repo tree. Their *mode* is a
 fifth kind of entry: `"~/.gnupg" = { permissions = "0700" }` and the same for `~/.ssh` — no
 source, no content, mise only chmods what exists (≥ 2026.9.13). mise would otherwise create
-them at the process umask, and gpg and ssh both refuse a too-permissive directory. These run in
-every path that applies dotfiles and report drift in `mise bootstrap status`, which neither a
-chmod hook (silent repair) nor `[bootstrap.directories]` (skipped by `--only dotfiles` and a
-standalone `dotfiles apply`) managed alone; the repo used both until 2026-09. What remains of
-the hook is `mkdir -p -m 700 ~/.ssh`, because a permissions entry never creates its target and
-warns on every apply when it is absent.
+them at the process umask, and gpg and ssh both refuse a too-permissive directory. A `pre-dotfiles`
+hook still creates `~/.ssh`, because a permissions entry never creates its target.
 
 The trap they bring: a drifted mode reports `state: differs`, the very state `install.sh` and
 `setup:custom-hookup` back up by moving the target aside. Both skip `mode: "permissions"`, and
@@ -266,9 +261,15 @@ mise records `symlink-each` links under `$MISE_STATE_DIR/dotfiles` and offers `m
 dotfiles unapply`, but it reads the **live config** to decide what an entry owns — so it helps
 only while the entry still exists. The order that works is unapply, *then* delete the entry.
 
-Removing the entry first leaves its symlink and nothing reports it. `mise run cleanup` is the
-reaper for that case, and it is deliberately narrow: it removes only links that are **both**
-dangling **and** pointing into this repo.
+Removing the entry first leaves its symlink, and mise does not report it. `mise run cleanup` removes
+such links once their source is gone too: only dangling ones that point into this repo or the
+companion.
+
+**Dotfile groups** are the newer answer, on trial in `config.graphical.toml`. mise records what a
+group deployed, so a dropped group's links show as `orphaned` in `dotfiles status` and
+`dotfiles apply --prune` removes them. `unapply` works on them too. If the trial goes well, the other
+profiles can follow. The links in `~/.config/mise` must never be in a group: a prune would remove
+mise's own config.
 
 A deselected **profile** is the case the live-config rule favours: its `config.<profile>.toml`
 is still on disk and still linked, so `mise bootstrap unapply <profile>` (≥ 2026.9.13) can
@@ -283,7 +284,15 @@ out of its scope.
 
 ## 8. Upgrades are opt-in
 
-Every task that installs a third-party application (`ghostty`, `obsidian`, `veracrypt`, `zen`,
+**Tools** are declared as `latest`, and `mise/mise*.lock` plus `mise/locks/` record which version that
+is, with checksums. Every machine installs those, so an upgrade is a commit: `mise run update:tools`
+moves the lockfiles, and `git revert` undoes it. Only linux-x64 is locked; another platform resolves
+`latest` itself. mise writes to a lockfile through its link whenever a tool is installed that is not
+in it, including one a personal global task asks for, so a surprise diff there is one to revert.
+
+**Applications** that tasks install:
+
+Every task that installs one (`ghostty`, `obsidian`, `veracrypt`, `zen`,
 and the six vendor-repo apps) follows the same rule:
 
 - **not installed** → install, unattended. A fresh machine needs no flags.
@@ -345,10 +354,8 @@ Its contract (full version in `CUSTOM.md`):
   only this repo's `config.toml` manages. A per-profile value is a `mise_env` condition in the value, and
   it renders `""` (not unset) where it does not match (`mise_behaviours.md` 47)
 
-`setup:custom-hookup` removes its links again if the live lint fails, so a broken
-companion cannot take the main repo down. It also `mise trust`s the drop-in itself. On 2026.7.x
-an untrusted `conf.d` file was *silently ignored*, which would have hidden the whole companion;
-on 2026.9.15 a never-trusted global drop-in loads anyway, so the call is insurance now.
+`setup:custom-hookup` removes its links again if the companion's own files fail the live lint, so a
+broken companion cannot take the main repo down. A problem in another file leaves them alone.
 
 ---
 
@@ -357,15 +364,18 @@ on 2026.9.15 a never-trusted global drop-in loads anyway, so the call is insuran
 - **`sandbox/mkhome.sh`** — a throwaway `$HOME`. It pins `TMPDIR=/tmp` because mise resolves
   `<ancestor>/.config/mise/config.toml` from the cwd regardless of `$HOME`, so a fake home under
   the real one is contaminated by the machine's own config.
-- **`mise run repo:lint`** — the same file set as CI: config lint (repo + `--live`), python
-  syntax, ruff, shellcheck, shfmt, `bash -n`, `zsh -n`.
-- **`.github/workflows/ci.yml`** — three jobs: `lint`, a `sandbox` matrix across five profile
-  combinations, and `e2e`, a real `ubuntu:24.04` container with a non-root passwordless-sudo user
-  that runs `install.sh` **twice** and diffs the symlink graph for idempotency.
+- **`mise run repo:lint`** — what CI's lint job runs: config lint, python syntax, ruff, the tests,
+  `mise tasks validate`, the lockfile check, shellcheck, shfmt, `bash -n`, `zsh -n`.
+- **`tests/test_scripts.py`** — the helpers that failed before: release parsing and downloads with a
+  stub `curl`, `miserc.toml` editing, the live lint, GPG extension on throwaway keyrings.
+- **`.github/workflows/ci.yml`** — on every push and weekly. `lint`; a `sandbox` matrix of profile
+  combinations; `e2e`, a real `ubuntu:24.04` container with a non-root user that runs `install.sh`
+  **twice** with a fixture companion; and `e2e-profiles` (`tests/e2e-profiles.sh`), which installs
+  the app profiles and checks that the programs arrived.
 - **`.github/workflows/freshness.yml`** — monthly, for upstream drift.
 - **`mise doctor project`** — the `[doctor.checks]` in `mise/config.toml` (and the graphical,
   cosmic and neovim profile files): read-only probes for the failure modes mise is quiet about
-  (a corrupt git config, a `~/.gitconfig` that is a link again, a dirty clone, dotfile drift, a too-old mise, the login shell).
+  (a corrupt git config, a `~/.gitconfig` that is a link again, a dirty clone, dotfile drift, stale links, the login shell).
   Machine state, not repo state, so it is not part of `repo:lint`; CI's e2e job runs it on the
   converged container.
 

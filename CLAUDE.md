@@ -7,9 +7,6 @@ Declarative dotfiles and machine setup built on [`mise bootstrap`](https://mise.
 **profiles**; everything mise can declare is
 declared, and the small remainder that it cannot lives in a chain of file tasks.
 
-Successor to the Stow-based `~/.dotfiles` (retired 2026-07-26). That repo is an archive; the
-only thing worth going back for is the reasoning behind a ported behaviour.
-
 **Targets Ubuntu 24.04+ / glibc ≥ 2.39**, Debian-family (Ubuntu / Pop!_OS / Mint). The floor
 comes from the `neovim` profile's prebuilt `tree-sitter` — see `README.md`.
 
@@ -32,12 +29,15 @@ install.sh          the only imperative pre-mise step; safe to re-run
 mise/
   config.toml       core: settings, tools, packages, repos, hooks, [tasks.bootstrap], dotfiles
   config.<p>.toml   one per profile — ADDs capability, never redeclares a core key
+  mise*.lock, locks/    the versions `latest` stands for — moved by `mise run update:tools`
   miserc.example.toml   the profile menu (machine copies it to ~/.config/mise/miserc.toml)
   tasks/            file tasks; tasks/lib/*.sh are shared helpers (mode 644, see below)
 home/               mirrors $HOME — the dotfiles.root for sourceless [dotfiles] entries
 templates/          template-mode sources ({% if mise_env is defined and "laptop" in mise_env %})
 sandbox/mkhome.sh   throwaway-$HOME verification harness
 scripts/lint-config.py   the config lint CI runs
+scripts/miserc.py        reads and rewrites `env` in miserc.toml, for install.sh and setup:profiles
+tests/              test_scripts.py (part of repo:lint); e2e-profiles.sh (container install, CI)
 vendor/             pristine upstream snapshots (merge base for update:tmux-local)
 services/           long-running services a task starts — nextcloud-aio/: compose.yaml, the
                     recorded UI settings, and its README (deploy/remove)
@@ -85,6 +85,7 @@ variables.
 | **Fetch the upstream mise docs** (do this first on a fresh clone) | **`docs/fetch.sh`** |
 | Fold upstream oh-my-tmux changes in | `mise run update:tmux-local` |
 | Update unpinned clones | `mise run update:repos` |
+| Upgrade tools (moves the lockfiles; commit the diff) | `mise run update:tools` |
 | List every task | `mise tasks` |
 
 ## Key patterns
@@ -92,17 +93,21 @@ variables.
 - **Profiles, not detection.** `~/.config/mise/miserc.toml`'s `env = [...]` sets `$MISE_ENV`,
   which selects `config.<profile>.toml` files and gates tasks via `require_profile`. Listing a
   profile *is* the consent — there are no capability prompts and no auto-detection files.
-- **One key, one file.** mise's same-key precedence across sibling global configs is
-  inconsistent, so no `[dotfiles]` target, repo path, tool, var or task may be declared twice.
-  `scripts/lint-config.py` enforces it.
+- **One key, one file.** No `[dotfiles]` target, repo path, tool, var or task may be declared twice
+  in committed config; `scripts/lint-config.py` enforces it. The machine's own `config.local.toml`
+  and `config.<profile>.local.toml` may override.
+- **Tools are locked.** `latest` in the config, the version in `mise/mise*.lock`. After adding a tool
+  run `mise run update:tools --no-bump`, or the lint fails. Never declare `[tools]` in `conf.d`: they
+  would land in the public lockfile.
 - **mise's own config is self-managed.** `mise/config.toml` declares the `[dotfiles]` entries
   that link itself and its profile siblings into `~/.config/mise/`, which stays a **real
   directory**. Adding a profile file and running `mise bootstrap dotfiles apply` links it.
-- **The chain aborts on failure, so order is policy.** A `{ task = "x" }` member of
-  `[tasks.bootstrap].run` that exits non-zero kills every later member. Essential steps run
-  first; optional installs run last; anything environmental uses `skip` (warn + exit 0).
+- **Essential steps are strict, the rest is isolated.** A `{ task = "x" }` member of
+  `[tasks.bootstrap].run` that exits non-zero kills every later member, so only what every machine
+  needs is one. Everything else is an argument of `setup:optional`, which continues past failures and
+  exits 1 at the end. Anything environmental uses `skip` (warn + exit 0).
 - **Optional installs are tasks, never `[bootstrap.packages]`.** A package apt cannot resolve
-  fails the whole packages step at step 2 — before dotfiles, tools and the tail. Still true with
+  fails the whole packages step — before dotfiles, tools and the tail. Still true with
   2026.9.x `pre-packages` repo files, re-measured on 9.15 (`mise_behaviours.md` 44).
 - **Upgrades are opt-in.** First install is unattended; replacing an installed app's binary
   needs `--update`. A routine bootstrap never swaps a running program underneath you.
@@ -125,6 +130,8 @@ variables.
   file seeded once, and `--global` writes there. If it is missing, `--global` writes through the
   link into this repo — `mise doctor project` checks. Identity still goes in
   `~/.gitconfig.identity` (companion repo), signing in `~/.gitconfig.local`.
+- **No shell exports a GitHub token.** mise asks `gh` (`github.credential_command`), git uses gh's
+  credential helper, `lib/github.sh` calls `gh auth token`. Anything else: `with-gh-token <command>`.
 - **Never `--force` / `--force-dotfiles`.** mise suggests it on conflicts; on the
   self-management entries it overwrites the repo's own config with symlink loops.
 - **Private data lives in a companion repo** (`~/.dotfiles-custom-mise`), linked in as a
@@ -143,7 +150,6 @@ Details and the evidence behind each: `.claude/docs/architectural_patterns.md`.
 - [Troubleshooting](.claude/docs/troubleshooting.md) — the failure modes real machines hit
 - [README.md](README.md) — user-facing overview and the profile table
 - [CUSTOM.md](CUSTOM.md) — the private companion repo contract
-- [MIGRATION.md](MIGRATION.md) — capability map and cutover checklist from the old repo
 
 ## Working with Claude
 
@@ -157,17 +163,15 @@ The upstream mise documentation is vendored at `docs/upstream/`, but it is **git
 committed — on a fresh clone that directory does not exist**. Populate it first:
 
 ```bash
-docs/fetch.sh                      # or: MISE_DOCS_REF=v2026.12.22 docs/fetch.sh
+docs/fetch.sh                      # or: MISE_DOCS_REF=main docs/fetch.sh
 ```
 
-Pin `MISE_DOCS_REF` to the tag matching the installed mise (`mise --version`) when you need the
-docs to describe exactly the behaviour you are verifying against; it defaults to `main`, which
-may already be ahead of the machine. Re-run it on a version bump.
+It fetches the docs of the installed mise version. Re-run it on a version bump.
 
 The pages worth reading before touching config: `bootstrap.md`, `dotfiles.md`, `configuration.md`,
 `configuration/environments.md`, `configuration/settings.md`, `templates.md`,
-`tasks/task-configuration.md`, `bootstrap/{repos,shell,user,systemd}.md` and
-`bootstrap/packages/{index,apt,plugins}.md`. The 2026.8.x resource sections have their own pages —
+`tasks/task-configuration.md`, `bootstrap/{repos,shell,systemd}.md` and
+`bootstrap/packages/{index,apt,plugins}.md`, `dev-tools/mise-lock.md`. The 2026.8.x resource sections have their own pages —
 `bootstrap/{files,accounts,services,firewall,compose,secrets,remote}.md` — of which
 `files.md` and `accounts.md` are the two this repo actually uses.
 
@@ -184,9 +188,9 @@ the real one is silently contaminated by the machine's own config.
 **Run it twice.** Idempotency bugs are invisible on a single run.
 
 **Before committing or pushing anything, run `mise run repo:lint`.** It runs the config lint
-(repo and `--live`), python syntax, ruff, `shellcheck --severity=warning`, `shfmt -i 4 -ci -bn`,
-`bash -n` and `zsh -n` against the same file set as `.github/workflows/ci.yml`, so passing
-locally means passing in CI. **Never push without a clean run.** If a lint objects to a message
+(repo mode; `--live` is run by `install.sh` and `setup:custom-hookup`), python syntax, ruff,
+`tests/test_scripts.py`, `mise tasks validate`, the lockfile check, `shellcheck --severity=warning`,
+`shfmt -i 4 -ci -bn`, `bash -n` and `zsh -n`. CI's lint job runs the same task. **Never push without a clean run.** If a lint objects to a message
 containing literal tokens (a `~/...` meant as display text), suppress it with an inline
 `# shellcheck disable=<code>` naming the rule and saying why — don't rewrite the message.
 
@@ -202,5 +206,5 @@ declares something — a task-only profile like `veracrypt` needs no file), `KNO
 in `mise/miserc.example.toml`, the README profile table, and ideally a CI sandbox matrix arm.
 
 **Always include a final task: "Update docs if needed."** When you reach it, consider whether
-the change affects `CLAUDE.md`, `.claude/docs/*`, `README.md`, `CUSTOM.md` or `MIGRATION.md`.
+the change affects `CLAUDE.md`, `.claude/docs/*`, `README.md` or `CUSTOM.md`.
 **Ask before modifying any documentation file.** Do not update docs silently.

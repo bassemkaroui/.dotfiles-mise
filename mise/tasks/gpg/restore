@@ -93,11 +93,11 @@ else
     }
 fi
 
-gpg --import "$STAGING/secret-keys.asc"
+gpg --import "$STAGING/secret-keys.asc" || fail "Importing the secret keys failed — keys imported so far stay; the keyring as it was: ${keyring_backup:-(none)}"
 ok_changed "Imported secret keys from $ARCHIVE"
 
 if [[ -f "$STAGING/public-keys.asc" ]]; then
-    gpg --import "$STAGING/public-keys.asc"
+    gpg --import "$STAGING/public-keys.asc" || fail "Importing the public keys failed — keys imported so far stay; the keyring as it was: ${keyring_backup:-(none)}"
     ok_changed "Imported public keys"
 fi
 

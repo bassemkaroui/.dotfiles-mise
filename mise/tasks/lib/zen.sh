@@ -1,7 +1,6 @@
 # shellcheck shell=bash
 # Zen browser install/update helpers, shared by install:zen and update:zen.
-# Source AFTER lib/profile.sh — it needs info/warn/ok/ok_changed/skip/have/
-# gh_curl.
+# Source AFTER lib/profile.sh — it needs its loggers and `have`.
 #
 # ─── Why the tarball and not the AppImage ────────────────────────────────────
 #
@@ -27,40 +26,21 @@ ZEN_DIR="$HOME/.tarball-installations/zen"
 ZEN_BIN="$HOME/.local/bin/zen"
 ZEN_DESKTOP_FILE="$HOME/.local/share/applications/zen.desktop"
 
-# Cached latest-release JSON (populated by zen_fetch_release).
-ZEN_RELEASE_JSON=""
+# shellcheck source=github.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/github.sh"
 
-zen_fetch_release() {
-    [[ -n "$ZEN_RELEASE_JSON" ]] && return 0
-    ZEN_RELEASE_JSON="$(gh_curl -fsSL "https://api.github.com/repos/zen-browser/desktop/releases/latest")" || return 1
-    [[ -n "$ZEN_RELEASE_JSON" ]]
-}
-
-# Echo the latest version tag. Zen's tags carry non-numeric suffixes ("1.21.9b"),
-# so every comparison against this value must be string EQUALITY — never a
-# numeric or version sort.
-zen_latest_version() {
-    printf '%s' "$ZEN_RELEASE_JSON" \
-        | grep '"tag_name"' | head -1 | sed -E 's/.*"v?([^"]+)".*/\1/'
-}
-
-# Echo the tarball URL for this machine's architecture.
-#
-# The trailing-quote anchor matters here as much as it does for the AppImage
-# assets: a release ships zen.linux-x86_64.tar.xz alongside .mar and .zsync
-# siblings, and an unanchored match takes whichever GitHub lists first.
-zen_tarball_url() {
-    local pattern
+# shellcheck disable=SC2034  # read by the tasks
+# Set ZEN_LATEST. Zen's tags carry non-numeric suffixes ("1.21.9b"), so compare
+# them for EQUALITY only — never with a numeric or version sort.
+zen_find_latest() {
+    local arch
     case "$(uname -m)" in
-        x86_64) pattern='zen\.linux-x86_64\.tar\.xz"' ;;
-        aarch64 | arm64) pattern='zen\.linux-aarch64\.tar\.xz"' ;;
-        *) return 0 ;;
+        x86_64) arch=x86_64 ;;
+        aarch64 | arm64) arch=aarch64 ;;
+        *) skip "No Zen tarball for architecture $(uname -m)" ;;
     esac
-    printf '%s' "$ZEN_RELEASE_JSON" \
-        | grep '"browser_download_url"' \
-        | grep -E "$pattern" \
-        | head -1 \
-        | sed -E 's/.*"(https[^"]+)".*/\1/'
+    gh_find zen-browser/desktop "zen\\.linux-$arch\\.tar\\.xz"
+    ZEN_LATEST="${GH_TAG#v}"
 }
 
 # Echo the installed version, read from the install itself.
@@ -128,39 +108,32 @@ EOF
     fi
 }
 
-# Download, verify, and swap in the given version.
+# Download, verify, and swap in the release zen_find_latest found.
 #
 # A download failure is environmental, so it `skip`s (exits 0) rather than
 # aborting the bootstrap chain — call this from the task's main shell, not a
 # subshell.
 zen_install_tarball() {
-    local version="$1" url="$2" tmp staging old
-    [[ -n "$url" ]] || skip "No Zen tarball for architecture $(uname -m)"
-
+    local version="$1" staging old
     zen_launcher_is_ours || skip "$ZEN_BIN is not a launcher this task manages — leaving it alone"
 
-    tmp="$(mktemp)"
-    info "Downloading Zen $version ..."
-    if ! curl -fSL -o "$tmp" "$url"; then
-        rm -f "$tmp"
-        skip "Failed to download the Zen tarball from $url"
-    fi
+    # Everything happens beside $ZEN_DIR, so the swap below is two renames.
+    gh_download "$(dirname "$ZEN_DIR")"
 
     # Unpack to a staging dir and prove it is a Zen tree BEFORE touching the
-    # live one. curl -f catches a bad response, not a truncated-but-200 body,
-    # and the failure mode of getting this wrong is a browser that won't start.
-    staging="$(mktemp -d)"
-    if ! tar -xJf "$tmp" -C "$staging" 2>/dev/null; then
-        rm -rf "$tmp" "$staging"
-        skip "The downloaded Zen tarball could not be unpacked (truncated?)"
+    # live one: the failure mode of getting this wrong is a browser that won't
+    # start.
+    staging="$(mktemp -d "$(dirname "$ZEN_DIR")/.zen.XXXXXX")"
+    if ! tar -xJf "$GH_FILE" -C "$staging" 2>/dev/null; then
+        rm -rf "$staging"
+        skip "The downloaded Zen tarball could not be unpacked"
     fi
-    rm -f "$tmp"
+    rm -f "$GH_FILE"
     if [[ ! -x "$staging/zen/zen" || ! -f "$staging/zen/application.ini" ]]; then
         rm -rf "$staging"
         skip "The Zen tarball does not contain the expected zen/ tree"
     fi
 
-    mkdir -p "$(dirname "$ZEN_DIR")"
     # Move the old install aside rather than deleting it first: if the swap
     # fails halfway there is still something to put back.
     old=""

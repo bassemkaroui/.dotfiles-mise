@@ -1,0 +1,80 @@
+#!/usr/bin/env bash
+#MISE description="Move the committed lockfiles to the newest tool versions and install them here"
+#MISE raw=true
+#USAGE flag "--check" help="Only check that the lockfiles cover every configured tool; change nothing"
+#USAGE flag "--no-bump" help="Lock tools that are new or missing, keep every other version"
+set -eo pipefail
+
+# shellcheck disable=SC2034  # consumed by the logging helpers in lib/profile.sh
+TASK_NAME="update:tools"
+# shellcheck source=../lib/profile.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../lib/profile.sh"
+
+# Tools are declared as "latest"; mise/mise*.lock and mise/locks/ record which
+# version that is, with checksums. Every machine installs those, so an upgrade is
+# a commit that can be read and reverted. Until this runs, nothing moves.
+have python3 || fail "python3 is needed"
+
+# mise locks the profiles that are selected, plus whatever this machine adds. The
+# committed files need every profile and nothing private, so give mise a config
+# directory with only this repo's files in it. The lock data is copied, as mise
+# does not write mise/locks/ through a link.
+VIEW="$(mktemp -d)"
+trap 'rm -rf "$VIEW"' EXIT
+DATA_DIR="${MISE_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/mise}"
+profiles=()
+mkdir -p "$REPO/mise/locks" "$VIEW/config" "$VIEW/before"
+cp -r "$REPO/mise/locks" "$VIEW/config/"
+for f in "$REPO"/mise/mise*.lock; do
+    [[ -e "$f" ]] && cp "$f" "$VIEW/config/" && cp "$f" "$VIEW/before/"
+done
+for f in "$REPO"/mise/config*.toml; do
+    ln -s "$f" "$VIEW/config/"
+    if [[ "$f" =~ /config\.([^./]+)\.toml$ ]]; then profiles+=("${BASH_REMATCH[1]}"); fi
+done
+
+lock() {
+    # $HOME too: mise also locks the tools that global tasks ask for, and a machine
+    # can have task directories of its own. The data directory stays, for plugins.
+    (cd "$VIEW" && env -u MISE_GLOBAL_CONFIG_FILE -u XDG_CONFIG_HOME \
+        MISE_DATA_DIR="$DATA_DIR" HOME="$VIEW" \
+        MISE_CONFIG_DIR="$VIEW/config" MISE_ENV="$(IFS=, && echo "${profiles[*]}")" \
+        mise lock --global --platform linux-x64 "$@")
+}
+
+if [[ "${usage_check:-false}" == "true" ]]; then
+    lock --check || fail "The lockfiles are behind the config — run: mise run update:tools --no-bump"
+    ok "The lockfiles cover every configured tool"
+    exit 0
+fi
+
+flags=(--bump)
+[[ "${usage_no_bump:-false}" != "true" ]] || flags=()
+# Twice if needed: the first run on a machine installs the plugin that resolves
+# 1password-cli, too late for that same run to use it.
+lock ${flags[@]+"${flags[@]}"} || lock ${flags[@]+"${flags[@]}"} || fail "mise lock failed — see above"
+
+install -m 644 "$VIEW"/config/mise*.lock "$REPO/mise/"
+# Replaced as a whole: it has a directory per version.
+rm -rf "$REPO/mise/locks"
+cp -r "$VIEW/config/locks" "$REPO/mise/"
+
+python3 - "$VIEW/before" "$REPO/mise" <<'PY'
+import pathlib, sys, tomllib
+
+def versions(directory):
+    found = {}
+    for lock in pathlib.Path(directory).glob("mise*.lock"):
+        for name, entries in tomllib.loads(lock.read_text()).get("tools", {}).items():
+            found[name] = ", ".join(sorted(e["version"] for e in entries))
+    return found
+
+old, new = map(versions, sys.argv[1:])
+changes = [(n, old.get(n, "-"), new.get(n, "-")) for n in sorted(old | new) if old.get(n) != new.get(n)]
+for name, before, after in changes:
+    print(f"    {name}: {before} -> {after}")
+print(f"  {len(changes)} of {len(new)} tools changed")
+PY
+
+mise install || fail "The lockfiles are updated, but not everything could be installed — see above"
+ok "Review and commit: git -C $REPO diff -- mise"

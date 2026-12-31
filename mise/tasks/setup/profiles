@@ -9,14 +9,15 @@ set -eo pipefail
 TASK_NAME="setup:profiles"
 # shellcheck source=../lib/profile.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../lib/profile.sh"
+# shellcheck source=../lib/deploy.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../lib/deploy.sh"
 
 # Deliberately NOT in [tasks.bootstrap]: it is a menu, and the whole point of
 # the profile model is that listing a profile IS the consent. A prompt inside
 # an unattended converge would invert that.
 #
-# install.sh already has a numbered picker, but it only fires when miserc.toml
-# does NOT exist — after the first run the only way to change profiles was to
-# hand-edit the file. This is the editor for every run after the first.
+# install.sh opens this same menu on a first run; this is also the editor for
+# every run after that.
 #
 # The profile list is PARSED from install.sh's KNOWN_PROFILES rather than
 # duplicated here, for the same reason scripts/lint-config.py parses it: that
@@ -28,6 +29,7 @@ CONF="${MISE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/mise}"
 MISERC="$CONF/miserc.toml"
 INSTALL_SH="$REPO/install.sh"
 EXAMPLE="$REPO/mise/miserc.example.toml"
+MISERC_PY="$REPO/scripts/miserc.py"
 
 LIST_ONLY="${usage_list:-false}"
 
@@ -53,35 +55,41 @@ mapfile -t ALL < <(
 
 # Descriptions come from the menu block in miserc.example.toml ("#   name  text").
 # Absent is fine — the name alone is still selectable.
-declare -A DESC=()
+declare -A DESC=() IMPLIES=()
 if [[ -r "$EXAMPLE" ]]; then
     while IFS= read -r line; do
         [[ "$line" =~ ^\#\ \ \ ([A-Za-z0-9_-]+)\ \ +(.*)$ ]] || continue
+        name="${BASH_REMATCH[1]}"
         d="${BASH_REMATCH[2]}"
-        d="${d/ (implies: */}"         # drop first: the table pads BEFORE it,
-        d="${d%"${d##*[![:space:]]}"}" # so rtrim only works afterwards
-        DESC[${BASH_REMATCH[1]}]="$d"
+        if [[ "$d" =~ \(implies:\ ([^\)]*)\) ]]; then
+            IMPLIES[$name]="${BASH_REMATCH[1]//,/ }"
+        fi
+        # The table pads with runs of spaces for alignment; squeeze them.
+        DESC[$name]="$(tr -s ' ' <<<"$d")"
     done <"$EXAMPLE"
 fi
 ((${#DESC[@]} > 0)) || warn "No descriptions parsed from $EXAMPLE — showing bare names"
 
 # ─── Current selection ────────────────────────────────────────────────────────
 
+have python3 || fail "python3 is required to read and write $MISERC"
+
 declare -A ON=()
-CURRENT=()
-if [[ -f "$MISERC" ]]; then
-    env_line="$(grep -nE '^[[:space:]]*env[[:space:]]*=' "$MISERC" | head -1 || true)"
-    if [[ -n "$env_line" ]]; then
-        mapfile -t CURRENT < <(printf '%s' "${env_line#*:}" | grep -oE '"[^"]*"' | tr -d '"' | sed '/^$/d')
-    fi
-fi
+CURRENT_OUT="$(python3 "$MISERC_PY" get "$MISERC")" \
+    || fail "Cannot read $MISERC (see above) — fix it by hand first"
+mapfile -t CURRENT < <(sed '/^$/d' <<<"$CURRENT_OUT")
 for p in ${CURRENT[@]+"${CURRENT[@]}"}; do ON["$p"]=1; done
 
-# A profile in miserc.toml that is not in the registry is worth surfacing: mise
-# silently ignores an env name with no config.<name>.toml and no gated task.
+# A name outside the registry can be a real profile: the companion repo may ship
+# a config.<name>.local.toml of its own. It becomes an ordinary row, selected
+# because it is selected now. Dropping it on save would also list it as removed,
+# and the unapply offer below would then delete what it deployed.
 UNKNOWN=()
 for p in ${CURRENT[@]+"${CURRENT[@]}"}; do
-    [[ " ${ALL[*]} " == *" $p "* ]] || UNKNOWN+=("$p")
+    [[ " ${ALL[*]} " == *" $p "* ]] && continue
+    UNKNOWN+=("$p")
+    ALL+=("$p")
+    DESC["$p"]="(not in install.sh's KNOWN_PROFILES)"
 done
 
 if [[ "$LIST_ONLY" == "true" ]]; then
@@ -95,58 +103,55 @@ fi
 # ─── The menu ─────────────────────────────────────────────────────────────────
 
 CURSOR=0
+TOP=0 # first visible row, when the terminal is shorter than the list
 NOTE=""
-DREW=0
 
 # Widest name, so the description column lines up whatever the registry holds.
 NAMEW=0
 for p in "${ALL[@]}"; do ((${#p} > NAMEW)) && NAMEW=${#p}; done
 
-cursor_show() { printf '\033[?25h'; }
-cursor_hide() { printf '\033[?25l'; }
+# The menu lives on the alternate screen and is redrawn from the top, so a frame
+# never depends on how many lines the previous one took.
+menu_open() { printf '\033[?1049h\033[?25l'; }
+menu_close() { printf '\033[?25h\033[?1049l'; }
 
-# Always restore the cursor, including on Ctrl-C.
-restore() {
-    cursor_show
-    printf '\n'
-}
-trap restore EXIT
+# Always restore the terminal, including on Ctrl-C.
+trap menu_close EXIT
 trap 'exit 130' INT TERM
 
 draw() {
-    local i mark ptr line n=0
-    # Redraw in place: jump back over the previous frame.
-    ((DREW == 0)) || printf '\033[%dA' "$DREW"
+    local i ptr desc rows=24 cols=80 size view room
+    size="$(stty size 2>/dev/null || true)"
+    [[ "$size" =~ ^([1-9][0-9]*)\ ([1-9][0-9]*)$ ]] && rows="${BASH_REMATCH[1]}" cols="${BASH_REMATCH[2]}"
+    # 7 = title, path, blank, blank, keys, note, and the line the cursor rests on.
+    view=$((rows - 7))
+    ((view >= 1)) || view=1
+    ((view <= ${#ALL[@]})) || view=${#ALL[@]}
+    ((CURSOR >= TOP)) || TOP=$CURSOR
+    ((CURSOR < TOP + view)) || TOP=$((CURSOR - view + 1))
+    ((TOP + view <= ${#ALL[@]})) || TOP=$((${#ALL[@]} - view))
+    # 11 = the columns around the description, besides the name itself.
+    room=$((cols - NAMEW - 11))
+    ((room >= 0)) || room=0
 
-    printf '\033[K  \033[1mProfiles for this machine\033[0m\n'
-    printf '\033[K  \033[2m%s\033[0m\n' "$MISERC"
-    printf '\033[K\n'
-    n=3
-    for i in "${!ALL[@]}"; do
+    printf '\033[H\033[2J'
+    printf '  \033[1mProfiles for this machine\033[0m'
+    ((view == ${#ALL[@]})) || printf ' \033[2m(%d-%d of %d)\033[0m' $((TOP + 1)) $((TOP + view)) "${#ALL[@]}"
+    printf '\n  \033[2m%s\033[0m\n\n' "${MISERC:0:cols-3}"
+    for ((i = TOP; i < TOP + view; i++)); do
         p="${ALL[$i]}"
-        [[ -n "${ON[$p]:-}" ]] && mark='x' || mark=' '
-        if ((i == CURSOR)); then ptr=$'\033[36m\xe2\x80\xba\033[0m'; else ptr=' '; fi
+        desc="${DESC[$p]:-}"
+        desc="${desc:0:room}"
+        if ((i == CURSOR)); then ptr=$'\033[36m›\033[0m'; else ptr=' '; fi
         if [[ -n "${ON[$p]:-}" ]]; then
-            line="$(printf '\033[32m[%s]\033[0m \033[1m%-*s\033[0m \033[2m%s\033[0m' \
-                "$mark" "$NAMEW" "$p" "${DESC[$p]:-}")"
+            printf '   %s \033[32m[x]\033[0m \033[1m%-*s\033[0m \033[2m%s\033[0m\n' "$ptr" "$NAMEW" "$p" "$desc"
         else
-            line="$(printf '[%s] \033[2m%-*s %s\033[0m' \
-                "$mark" "$NAMEW" "$p" "${DESC[$p]:-}")"
+            printf '   %s [ ] \033[2m%-*s %s\033[0m\n' "$ptr" "$NAMEW" "$p" "$desc"
         fi
-        printf '\033[K   %b %b\n' "$ptr" "$line"
-        ((n++))
     done
-    printf '\033[K\n'
-    printf '\033[K  \033[2m↑↓/jk move · SPACE toggle · a all · n none · s save · q quit\033[0m\n'
-    n=$((n + 2))
-    if [[ -n "$NOTE" ]]; then
-        printf '\033[K  \033[1;33m%s\033[0m\n' "$NOTE"
-        ((n++))
-    else
-        printf '\033[K\n'
-        ((n++))
-    fi
-    DREW=$n
+    local keys='↑↓/jk move · SPACE toggle · a all · n none · s save · q quit'
+    printf '\n  \033[2m%s\033[0m\n' "${keys:0:cols-3}"
+    printf '  \033[1;33m%s\033[0m' "${NOTE:0:cols-3}"
 }
 
 # One keypress -> a word. Arrow keys arrive as ESC [ A/B, so on ESC peek two
@@ -197,9 +202,9 @@ toggle() {
     fi
 }
 
-((${#UNKNOWN[@]} == 0)) || NOTE="ignoring unknown profile(s) in miserc.toml: ${UNKNOWN[*]}"
+((${#UNKNOWN[@]} == 0)) || NOTE="not in the registry, kept unless you clear it: ${UNKNOWN[*]}"
 
-cursor_hide
+menu_open
 SAVE=0
 while :; do
     draw
@@ -225,10 +230,22 @@ while :; do
             ;;
     esac
 done
-draw
-cursor_show
+menu_close
 trap - EXIT
-printf '\n'
+
+# ask <y|n> <question> — a yes/no prompt whose default is the first argument.
+# Only an explicit yes (or Enter, where the default is yes) proceeds: "no", a
+# typo and end-of-file all decline.
+ask() {
+    local a hint='[y/N]'
+    [[ "$1" == y ]] && hint='[Y/n]'
+    read -rp "  $2 $hint " a || return 1
+    case "${a,,}" in
+        y | yes) return 0 ;;
+        '') [[ "$1" == y ]] ;;
+        *) return 1 ;;
+    esac
+}
 
 # ─── Save ─────────────────────────────────────────────────────────────────────
 
@@ -256,50 +273,26 @@ fi
 
 if ((${#SELECTED[@]} == 0)); then
     warn "That clears EVERY profile (env = []) — core capability only."
-    read -rp "  Write it? [y/N] " a || a=n
-    [[ "$a" =~ ^[Yy]$ ]] || {
+    ask n "Write it?" || {
         info "Aborted — $MISERC unchanged"
         exit 0
     }
 fi
 
-env_value="$(
-    printf 'env = ['
-    for i in "${!SELECTED[@]}"; do
-        ((i == 0)) || printf ', '
-        printf '"%s"' "${SELECTED[$i]}"
-    done
-    printf ']'
-)"
-
-mkdir -p "$CONF"
-TMP="$(mktemp "$CONF/.miserc.toml.XXXXXX")" || fail "Could not create a temp file in $CONF"
-# shellcheck disable=SC2064  # expand TMP now, not at trap time
-trap "rm -f '$TMP'" EXIT
-
-if [[ -f "$MISERC" ]] && grep -qE '^[[:space:]]*env[[:space:]]*=' "$MISERC"; then
-    # Replace the env line and NOTHING else — miserc.toml is a real mise rc
-    # file and may carry other settings the user put there.
-    awk -v repl="$env_value" '
-        !done && /^[[:space:]]*env[[:space:]]*=/ { print repl; done = 1; next }
-        { print }
-    ' "$MISERC" >"$TMP"
-elif [[ -f "$MISERC" ]]; then
-    cat "$MISERC" >"$TMP"
-    printf '%s\n' "$env_value" >>"$TMP"
-else
-    printf '%s\n' "# Per-machine profile selection — see miserc.example.toml" >"$TMP"
-    printf '%s\n' "$env_value" >>"$TMP"
-fi
-
-chmod 644 "$TMP"
-mv -f "$TMP" "$MISERC"
-trap - EXIT
+python3 "$MISERC_PY" set "$MISERC" ${SELECTED[@]+"${SELECTED[@]}"} \
+    || fail "$MISERC left unchanged (see above)"
 
 ok_changed "$MISERC updated"
 ((${#ADDED[@]} == 0)) || ok "added:   ${ADDED[*]}"
 ((${#REMOVED[@]} == 0)) || warn "removed: ${REMOVED[*]}"
 info "now: ${SELECTED[*]:-none}"
+
+# "implies" is documentation, not mechanics, so say so when it is not met.
+for p in ${SELECTED[@]+"${SELECTED[@]}"}; do
+    for want in ${IMPLIES[$p]:-}; do
+        [[ -n "${ON[$want]:-}" ]] || warn "$p expects the '$want' profile, which is not selected"
+    done
+done
 
 if ((${#REMOVED[@]} > 0)); then
     warn "Packages and tools a removed profile installed stay installed. What it"
@@ -308,9 +301,8 @@ fi
 
 # ─── Converge ─────────────────────────────────────────────────────────────────
 
-# install.sh calls this during a first install and runs its OWN two-pass
-# bootstrap at step 7 — converging here would duplicate that (and run before
-# install.sh has finished preparing the machine).
+# install.sh opens this menu before it has finished preparing the machine, and
+# runs the bootstrap itself afterwards.
 if [[ "$NO_CONVERGE" == "true" || "$NO_CONVERGE" == "1" ]]; then
     ((${#REMOVED[@]} == 0)) \
         || info "remove what ${REMOVED[*]} deployed: mise bootstrap unapply ${REMOVED[*]}"
@@ -322,46 +314,14 @@ fi
 UNAPPLY_PENDING=0
 ((${#REMOVED[@]} == 0)) || UNAPPLY_PENDING=1
 
-# A profile file that is not yet linked into $CONF is INVISIBLE to the mise
-# process a converge starts. mise resolves its config set once, at startup, and
-# the link is created by the DOTFILES step of that same run — several steps
-# after packages — so a single `mise bootstrap` resolves the OLD profile set and
-# reports the new profile's packages only in a closing hint. (Observed
-# 2026-08-02 adding `latex`: "16 package(s) already installed", then
-# "5 system package(s) ... are missing" at the end of the same run.)
-#
-# install.sh:652 hits this on a first run and answers it the same way: a cheap
-# link-only pass, then the real one. Doing it here too makes the two entry
-# points to a converge behave alike.
-#
-# Per ADDED profile, not once globally, and testing the LINK rather than the
-# repo file:
-#   - a task-only profile (veracrypt, tailscale, laptop, desktop) has no config
-#     file and needs no pass;
-#   - a profile removed earlier and re-added still has its link, because
-#     `mise run cleanup` reaps only DANGLING links and that one still resolves.
-# Removals never need a pass at all: a config file simply stops being loaded at
-# the next startup.
-PRELINK=()
-for p in ${ADDED[@]+"${ADDED[@]}"}; do
-    [[ -f "$REPO/mise/config.$p.toml" ]] || continue
-    [[ -e "$CONF/config.$p.toml" ]] && continue
-    PRELINK+=("$p")
-done
+# A newly pulled profile file is not linked yet; see link_mise_config.
+link_mise_config || warn "Could not link this repo's config into $CONF"
 
-# next_steps <lead-in> — how to converge by hand. Two forms: the one-command
-# form is wrong whenever PRELINK is non-empty, for the reason above.
+# next_steps <lead-in> — how to converge by hand.
 next_steps() {
     ((UNAPPLY_PENDING == 0)) \
         || info "remove what ${REMOVED[*]} deployed: mise bootstrap unapply ${REMOVED[*]}"
-    if ((${#PRELINK[@]} == 0)); then
-        info "$1: mise bootstrap --yes"
-        return
-    fi
-    info "$1, in TWO commands — mise has not linked the config for ${PRELINK[*]} yet,"
-    info "  and it resolves its config set at startup, so one pass would miss it:"
-    info "    mise bootstrap --only dotfiles --yes   # link the new profile config"
-    info "    mise bootstrap --yes                   # converge with it loaded"
+    info "$1: mise bootstrap --yes"
 }
 
 have mise || {
@@ -404,8 +364,7 @@ if ((UNAPPLY_PENDING)); then
         ok "nothing deployed by ${REMOVED[*]} to remove"
     else
         printf '%s\n' "$plan" | sed 's/^/    /'
-        read -rp "  Remove these now? [Y/n] " a || a=n
-        if [[ ! "$a" =~ ^[Nn]$ ]]; then
+        if ask y "Remove these now?"; then
             env -u MISE_ENV mise bootstrap unapply --yes "${REMOVED[@]}" \
                 || warn "unapply exited non-zero — see above"
         else
@@ -418,23 +377,17 @@ fi
 # would inherit it and re-apply the selection we just replaced, so drop it and
 # let mise re-read the file.
 printf '\n'
-read -rp "  Run 'mise bootstrap --yes' now to apply this? [Y/n] " a || a=n
-if [[ ! "$a" =~ ^[Nn]$ ]]; then
-    # Link pass first when a new profile config is unlinked, so the converge
-    # below starts a mise that can actually see it. Cheap: dotfiles step only.
-    # A failure here is a warning, not a fail — the converge still runs and
-    # still does everything the old single pass did.
-    if ((${#PRELINK[@]} > 0)); then
-        info "linking new profile config(s) first: ${PRELINK[*]}"
-        info "running mise bootstrap --only dotfiles --yes ..."
-        env -u MISE_ENV mise bootstrap --only dotfiles --yes \
-            || warn "link pass exited non-zero — the converge may not see ${PRELINK[*]}"
-        printf '\n'
-    fi
+if ask y "Run 'mise bootstrap --yes' now to apply this?"; then
     # --skip-dirty: a clone with local changes is skipped with a warning; without
     # it one stray file in a plugin clone aborts the whole converge.
+    # A profile just added may deploy over a real file: mise refuses that, which
+    # stops the bootstrap, or in template mode overwrites the file silently.
+    unset MISE_ENV
+    trap restore_moved EXIT
+    backup_differing
     info "running mise bootstrap --yes --skip-dirty ..."
-    env -u MISE_ENV mise bootstrap --yes --skip-dirty || warn "bootstrap exited non-zero — see above"
+    mise bootstrap --yes --skip-dirty || warn "bootstrap exited non-zero — see above"
+    restore_moved
 else
     next_steps "skipped; apply later with"
 fi

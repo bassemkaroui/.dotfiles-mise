@@ -53,6 +53,15 @@ if cmp -s "$BASE" "$THEIRS"; then
     exit 0
 fi
 
+# The base is committed, so a pull can bring one that is newer than this
+# machine's clone. Merging then would take upstream's changes back out.
+if [[ "$(git -C "$HOME/.tmux" rev-parse --is-shallow-repository 2>/dev/null)" == false ]]; then
+    seen="$(git -C "$HOME/.tmux" log --no-abbrev --raw --format= -- .tmux.conf.local 2>/dev/null || true)"
+    if [[ "$seen" != *"$(git hash-object "$BASE")"* ]]; then
+        skip "$HOME/.tmux is older than the last synced template — update it first: mise bootstrap repos"
+    fi
+fi
+
 delta="$(diff "$BASE" "$THEIRS" | grep -cE '^[<>]' || true)"
 
 # Trial merge into a temp — OURS is never touched until we know the outcome.

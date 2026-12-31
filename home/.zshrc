@@ -41,6 +41,11 @@ fi
 if (( $+commands[mise] )); then
     { mise completions zsh >| "$COMPLETIONS_DIR/_mise"; } 2>/dev/null &|
 fi
+export MISE_TRUSTED_CONFIG_PATHS="$HOME/.config/mise"
+(( $+commands[mise] )) && eval "$(mise activate zsh)"
+
+# After the activation, which puts gh and doppler on PATH, and before oh-my-zsh,
+# which reads fpath.
 if [[ ! -f "$COMPLETIONS_DIR/_gh" ]]; then
     typeset -g -A _comps
     autoload -Uz _gh
@@ -55,9 +60,6 @@ if (( $+commands[doppler] )); then
         { doppler completion install --no-check-version >/dev/null 2>&1 &| }
     fi
 fi
-
-export MISE_TRUSTED_CONFIG_PATHS="$HOME/.config/mise"
-(( $+commands[mise] )) && eval "$(mise activate zsh)"
 
 # ── oh-my-zsh ─────────────────────────────────────────────────────────────────
 export ZSH="$HOME/.oh-my-zsh"
@@ -184,10 +186,7 @@ if (( $+commands[nvim] )); then
     alias vim="nvim"
     alias v="nvim"
     export EDITOR=nvim
-    export SUDO_EDITOR=$(which nvim)
-    # Python PATH fix for Neovim providers
-    _python3_path=$(realpath ${commands[python3]} 2>/dev/null) && export PATH="${_python3_path:h}:$PATH"
-    unset _python3_path
+    export SUDO_EDITOR=${commands[nvim]}
 fi
 
 # ── Claude Code, second account ──
@@ -212,17 +211,6 @@ if (( $+commands[yazi] )); then
         fi
         rm -f -- "$tmp"
     }
-fi
-
-# ── GitHub token (lazy-loaded at first prompt) ──
-if (( $+commands[gh] )); then
-    _gh_token_precmd() {
-        if gh auth status &>/dev/null; then
-            export GITHUB_TOKEN="$(gh auth token 2>/dev/null)"
-        fi
-        add-zsh-hook -d precmd _gh_token_precmd
-    }
-    add-zsh-hook precmd _gh_token_precmd
 fi
 
 # ── conda (lazy Miniforge hook) ───────────────────────────────────────────────

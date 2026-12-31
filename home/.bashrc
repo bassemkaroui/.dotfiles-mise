@@ -141,9 +141,8 @@ elif command -v mise >/dev/null 2>&1; then
     eval "$(mise activate bash)"
 fi
 
-# GitHub token for API access (e.g., remote-nvim downloads)
-if command -v gh &>/dev/null && gh auth status &>/dev/null; then
-    export GITHUB_TOKEN="$(gh auth token 2>/dev/null)"
+if command -v nvim >/dev/null 2>&1; then
+    export EDITOR=nvim
 fi
 
 # Machine-local overlay (never committed).

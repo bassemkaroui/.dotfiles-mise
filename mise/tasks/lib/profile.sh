@@ -116,20 +116,3 @@ sudo_ok() {
     [[ -t 0 ]] || return 1
     sudo -v
 }
-
-# gh_curl <curl args...> — curl with a GitHub token attached when one is
-# available. mise itself no longer needs one (≥ 2026.9.14 resolves GitHub
-# releases through mise-versions; install.sh only passes on a token it finds),
-# but these tasks curl api.github.com directly — 60 req/hr unauthenticated,
-# shared with every other tool on the machine.
-gh_curl() {
-    local token="${MISE_GITHUB_TOKEN:-${GITHUB_TOKEN:-${GH_TOKEN:-}}}"
-    if [[ -z "$token" ]] && command -v gh &>/dev/null; then
-        token="$(gh auth token 2>/dev/null || true)"
-    fi
-    if [[ -n "$token" ]]; then
-        curl -H "Authorization: Bearer $token" "$@"
-    else
-        curl "$@"
-    fi
-}

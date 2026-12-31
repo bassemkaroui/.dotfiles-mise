@@ -1,8 +1,7 @@
 # .dotfiles-mise
 
 Declarative dotfiles + machine setup built on [mise bootstrap](https://mise.jdx.dev/bootstrap.html)
-(mise ≥ 2026.12.22). Successor to the Stow-based [.dotfiles](https://github.com/bassemkaroui/.dotfiles)
-repo — see [MIGRATION.md](MIGRATION.md) for the capability map and cutover checklist.
+(mise ≥ 2026.12.22).
 
 Targets **Ubuntu 24.04+ / glibc ≥ 2.39**, Debian-family (Ubuntu/Pop!_OS/Mint). Packages
 install through mise's native `apt` manager; `nala` is installed for interactive use but
@@ -28,30 +27,19 @@ otherwise rather than half-deploy.
 
 `install.sh` does, in order:
 
-1. Installs mise if missing (`curl https://mise.run | sh`, then the exact minimum if that chose an
-   older release), and refuses an existing one older
-   than 2026.12.22 — older releases silently ignore parts of this config instead of failing.
-   It does not upgrade mise for you: `mise self-update`, then re-run.
+1. Installs mise if missing, and refuses an existing one older than 2026.12.22. It does not upgrade
+   mise for you: `mise self-update`, then re-run. It also needs `curl`, `git` and `python3`.
 2. Passes on a GitHub token if one is at hand (`$MISE_GITHUB_TOKEN` → `$GITHUB_TOKEN` →
-   `$GH_TOKEN` → `gh auth token`). None is needed: since mise 2026.9.14 GitHub release lookups
-   go through mise's own mirror, and a tokenless install of every tool here made about half a
-   dozen calls to the rate-limited GitHub API.
-3. Prepares `~/.config/mise` as a real directory (converting a legacy whole-dir symlink, or
-   backing up a pre-existing global config).
+   `$GH_TOKEN` → `gh auth token`). None is needed.
+3. Links this repo's mise config into `~/.config/mise`, which stays a real directory. A file of
+   yours in the way is moved to `<file>.pre-mise.bak`.
 4. Seeds the per-machine `~/.config/mise/miserc.toml` (profile selection) — pass
-   `DOTFILES_PROFILES=graphical,ai,dev` or answer the prompt.
-5. Refuses to continue if any `[dotfiles]` target or `[bootstrap.repos]` path still resolves
-   into the old `~/.dotfiles` **or `~/.dotfiles-custom`** stow deployment (unstow them first —
-   see [MIGRATION.md](MIGRATION.md) step 3). Needs `python3`; override with
-   `DOTFILES_OLD_REPO` / `DOTFILES_OLD_CUSTOM_REPO`.
-6. `mise trust`, moves conflicting real dotfile targets aside to `<file>.pre-mise.bak`
-   (e.g. the stock `~/.bashrc` on a fresh account), then runs `mise bootstrap` with
-   `MISE_GLOBAL_CONFIG_FILE` pointed at the repo — the one-time nudge mise needs before its
-   own config is linked into place.
+   `DOTFILES_PROFILES=graphical,ai,dev` or use the menu.
+5. Links the private companion repo's config, if it is cloned, and lints the result.
+6. Moves conflicting real dotfiles aside to `<file>.pre-mise.bak` (e.g. the stock `~/.bashrc` on a
+   fresh account), then runs `mise bootstrap`.
 
-Afterwards `mise bootstrap` and `mise bootstrap dotfiles apply` work from **any** directory with no
-environment variables: `mise/config.toml` manages itself and its profile siblings into
-`~/.config/mise/` (see "Design rules").
+Afterwards `mise bootstrap` and `mise bootstrap dotfiles apply` work from **any** directory.
 
 Re-running any of it is safe — everything converges.
 
@@ -72,7 +60,7 @@ env = ["graphical", "cosmic", "ai", "dev", "yazi", "neovim", "media", "laptop"]
 | `cosmic` | ddcutil/i2c udev rule, group and membership; theme picker via `mise run setup:cosmic-theme` (implies `graphical`) |
 | `ai` | claude + sandbox-runtime |
 | `claude2` | a second Claude Code config directory, `~/.claude-2`, for a second login: run it with `claude2` (a `.zshrc` wrapper for `CLAUDE_CONFIG_DIR=~/.claude-2 claude`). Its files come from the private companion repo ([CUSTOM.md](CUSTOM.md)); without one this profile deploys nothing |
-| `dev` | uv, corepack, pre-commit, doppler |
+| `dev` | corepack, pre-commit, doppler, pandoc |
 | `yazi` | yazi + rich preview stack |
 | `neovim` | neovim + tree-sitter + personal nvim config |
 | `media` | ffmpeg + imagemagick (apt) |
@@ -108,6 +96,8 @@ mise run setup:p10k-icon         # pick the prompt's OS icon (--show / --clear /
 mise run setup:hostname          # rename this machine, /etc/hosts too (--show / --name)
 mise bootstrap repos status      # cloned-repo drift
 mise run cleanup --dry-run       # find symlinks left behind by entries removed the other way
+with-gh-token <command>          # run one command with $GITHUB_TOKEN set (no shell exports it)
+mise run update:tools            # newest tool versions: updates the lockfiles, installs, commit the diff
 mise run update:tmux-local       # fold upstream oh-my-tmux template changes into your tmux.conf.local
 mise run repo:lint               # everything CI runs, before you push
 python3 scripts/lint-config.py   # config collision lint (CI runs this via mise run repo:lint)
@@ -119,12 +109,13 @@ sandbox/mkhome.sh                # run bootstrap checks against a throwaway $HOM
 
 ```
 install.sh        bootstrap entry point (the only imperative pre-mise step)
-mise/             config.toml + config.<profile>.toml + tasks/ — linked file-by-file
+mise/             config.toml + config.<profile>.toml, their lockfiles, tasks/ — linked
                   into ~/.config/mise/, which stays a real directory
 home/             dotfiles.root — mirrors $HOME, deployed via [dotfiles]
 templates/        template-mode sources ({% if "laptop" in mise_env %}…)
 sandbox/          fake-$HOME verification harness
-scripts/          config collision lint
+scripts/          config lint, miserc.toml editor, helpers
+tests/            tests repo:lint runs, and the container install CI runs
 vendor/           pristine upstream snapshots (merge base for update:tmux-local)
 services/         long-running services a task starts (nextcloud-aio: compose + recorded UI settings)
 docs/upstream/    vendored mise docs (gitignored; docs/fetch.sh refreshes)
@@ -151,8 +142,8 @@ setup:
 **Full contract: [CUSTOM.md](CUSTOM.md).**
 
 `install.sh` links that config file to `~/.config/mise/conf.d/50-custom.toml` when the clone is
-already there — early, so the companion's entries are covered by the collision lint, the
-old-repo guard and the conflict backup. `setup:custom-hookup`, a step in the
+already there — early, so the companion's entries are covered by the collision lint and the
+conflict backup. `setup:custom-hookup`, a step in the
 `[tasks.bootstrap]` chain, is the other entry point: it **clones the companion if it's missing**
 and repeats those checks itself, because on a fresh machine it runs long after `install.sh`
 finished. The clone URL comes from
@@ -168,8 +159,7 @@ most need the rest of it (CI, a fresh box before its keys exist, anyone else usi
 Rules the companion repo must follow — the first is the one that bites:
 
 - **Every entry needs an explicit `source = "~/.dotfiles-custom-mise/home/…"`.**
-  `settings.dotfiles.root` belongs to this repo, and a second declaration of it lands in
-  mise's undefined sibling-config precedence.
+  `settings.dotfiles.root` belongs to this repo.
 - **It may not redeclare a key this repo declares** (or define `[tasks.bootstrap]`).
   `python3 scripts/lint-config.py --live` checks exactly this — it loads this repo's keys as
   a baseline and then scans `~/.config/mise/conf.d/`, so a collision is caught rather than
@@ -177,7 +167,7 @@ Rules the companion repo must follow — the first is the one that bites:
 - **Its sources must exist whenever its config file does**, because a `[dotfiles]` entry
   with a missing explicit source aborts the *entire* apply — this repo's files included.
   (The reverse is harmless: delete the clone and mise simply omits the dangling drop-in.)
-  `setup:custom-hookup` removes the link again if the live lint fails, so a broken companion
+  `setup:custom-hookup` removes the link again if the companion's files fail the live lint, so a broken companion
   cannot take the main repo down with it.
 - **It must live at `~/.dotfiles-custom-mise`**: `[dotfiles].source` is not templated, so those
   absolute paths cannot follow the clone somewhere else. `$DOTFILES_CUSTOM_MISE_DIR` changes
@@ -190,13 +180,13 @@ with template mode.
 
 ## Design rules (enforced, not aspirational)
 
-- **One key, one file.** mise's sibling-config precedence is inconsistent (verified on
-  2026.7.7), so no `[dotfiles]` target / repo path / tool / var / task — nor any managed file,
-  directory, group, user or service — may be declared in two config files.
-  `scripts/lint-config.py` fails the build otherwise.
-- **Hooks are unconditional.** `$MISE_ENV` does not reach `[bootstrap.hooks]` (verified) —
-  profile-gated logic lives in tasks, which do see it. (2026.12.22 passes it to `pre-dotfiles`;
-  the rule stays.)
+- **One key, one file.** So that there is one place to look, no `[dotfiles]` target / repo path / tool / var / task — nor any managed file,
+  directory, group, user or service — may be declared in two committed config files;
+  `scripts/lint-config.py` fails the build otherwise. Your machine's own
+  `~/.config/mise/config.local.toml` may override anything.
+- **Tool versions are locked.** The config says `latest`; `mise/mise*.lock` says which version that
+  is, with checksums, and every machine installs that one.
+- **Profile-gated logic lives in tasks**, not in `[bootstrap.hooks]`, so it can be re-run by hand.
 - **Tools may not write into this repo through git config.** Shared settings live in
   `home/.config/git/config`, linked at `~/.config/git/config`. `~/.gitconfig` is a plain
   machine-local file, created once, and that is where `git config --global`, `gh`, `glab` and
@@ -206,15 +196,12 @@ with template mode.
   `~/.ssh`) so live tokens/keys can't land in the repo tree. `~/.gnupg` and `~/.ssh` get their
   0700 from permissions-only `[dotfiles]` entries, so a drifted mode shows in
   `mise bootstrap status` and the next apply fixes it.
-- **No `[dotfiles]` source may point at something bootstrap creates.** An entry whose explicit
-  source is missing aborts the *entire* apply, and the first-run pass applies dotfiles before
-  cloning repos — so links into `~/.tmux` and `~/.local/opt/PathPicker` are made by the
-  `setup:repo-links` task, where a missing clone is only a warning. `scripts/lint-config.py`
-  checks every entry's source exists, because mise silently ignores a missing *sourceless*
-  one (it never deploys and `mise bootstrap dotfiles status --missing` still exits 0).
-- **mise's own config is self-managed.** `mise/config.toml` declares two `[dotfiles]` entries
-  (absolute sources, `config*.toml` glob + `tasks`) that link the repo's config into
-  `~/.config/mise/`. Adding a profile file and running `mise bootstrap dotfiles apply` from
+- **No `[dotfiles]` source may point at something bootstrap creates.** An entry whose source is
+  missing aborts the *entire* apply, so links into `~/.tmux` and `~/.local/opt/PathPicker` are made
+  by the `setup:repo-links` task, where a missing clone is only a warning. The lint checks that every
+  entry's source exists.
+- **mise's own config is self-managed.** `mise/config.toml` declares the `[dotfiles]` entries
+  that link the repo's config, lockfiles and tasks into `~/.config/mise/`. Adding a profile file and running `mise bootstrap dotfiles apply` from
   anywhere links it. Removing one leaves a dangling link that mise reports nowhere — that's what
   `mise run cleanup` is for.
 - **Removing an entry is `unapply` first, then delete it.** `unapply` reads the live config, so

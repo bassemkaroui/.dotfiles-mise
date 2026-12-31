@@ -8,6 +8,8 @@ set -eo pipefail
 TASK_NAME="install:veracrypt"
 # shellcheck source=../lib/profile.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../lib/profile.sh"
+# shellcheck source=../lib/github.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../lib/github.sh"
 
 # Port of the old repo's install:veracrypt. VeraCrypt was default-on there with
 # an .install-exclude opt-out; it is now opt-in via this profile. The .deb is
@@ -17,19 +19,28 @@ require_profile veracrypt
 
 have dpkg-query dpkg curl python3 || skip "Needs dpkg/curl/python3 — not a Debian-family machine?"
 
+# Assets are named after the Ubuntu release. A derivative's own VERSION_ID (Mint:
+# "22") names none of them, so go through the Ubuntu codename.
 # shellcheck source=/dev/null
 source /etc/os-release
+case "${UBUNTU_CODENAME:-}" in
+    jammy) UBUNTU=22.04 ;;
+    noble) UBUNTU=24.04 ;;
+    resolute) UBUNTU=26.04 ;;
+    *) UBUNTU="$VERSION_ID" ;;
+esac
 
-INSTALLED="$(dpkg-query -W -f='${Version}' veracrypt-console 2>/dev/null \
-    || dpkg-query -W -f='${Version}' veracrypt 2>/dev/null \
-    || true)"
+# `veracrypt` is upstream's GUI package. The two conflict, so installing the
+# console edition would replace an app the user chose.
+if [[ "$(dpkg-query -W -f='${db:Status-Status}' veracrypt 2>/dev/null || true)" == installed ]]; then
+    ok "The VeraCrypt GUI package is installed — leaving it alone"
+    exit 0
+fi
+INSTALLED="$(dpkg-query -W -f='${Version}' veracrypt-console 2>/dev/null || true)"
 ARCH="$(dpkg --print-architecture)"
 
-RELEASE_JSON="$(gh_curl -fsSL "https://api.github.com/repos/veracrypt/VeraCrypt/releases/latest" 2>/dev/null || true)"
-[[ -n "$RELEASE_JSON" ]] || skip "Could not reach the GitHub releases API"
-TAG="$(printf '%s' "$RELEASE_JSON" | python3 -c "import json,sys; print(json.load(sys.stdin).get('tag_name',''))" 2>/dev/null || true)"
-VERSION="${TAG#VeraCrypt_}"
-[[ -n "$VERSION" ]] || skip "Could not determine the latest VeraCrypt version"
+gh_find veracrypt/VeraCrypt "veracrypt-console-[0-9.]+-Ubuntu-${UBUNTU//./\\.}-$ARCH\\.deb"
+VERSION="${GH_TAG#VeraCrypt_}"
 
 # e.g. "1.26.24-1~ubuntu22.04-1" → "1.26.24"
 if [[ "${INSTALLED%%-*}" == "$VERSION" ]]; then
@@ -57,31 +68,18 @@ if have veracrypt && veracrypt --text --list &>/dev/null; then
     skip "Dismount them ('veracrypt -t -d') and re-run: mise run install:veracrypt"
 fi
 
-ASSET="veracrypt-console-${VERSION}-Ubuntu-${VERSION_ID}-${ARCH}.deb"
-URL="$(printf '%s' "$RELEASE_JSON" | ASSET="$ASSET" python3 -c "
-import json, os, sys
-data = json.load(sys.stdin)
-name = os.environ['ASSET']
-print(next((a['browser_download_url'] for a in data.get('assets', []) if a['name'] == name), ''))
-" 2>/dev/null || true)"
-
-[[ -n "$URL" ]] || skip "Upstream has no $ASSET for this release — install manually if you need it"
-
 sudo_ok || skip "Installing a .deb needs root, and sudo cannot ask for a password here — run 'mise run install:veracrypt' in a terminal"
 
+# apt reads the package as its own user and needs a .deb name, hence the
+# world-readable directory and the rename.
 TMP="$(mktemp -d)"
 chmod 755 "$TMP"
+gh_download "$TMP"
 trap 'rm -rf "$TMP"' EXIT
-info "Downloading $ASSET ..."
-curl -fL -o "$TMP/$ASSET" "$URL" || skip "Download failed: $URL"
+DEB="$TMP/$(basename "$GH_URL")"
+mv "$GH_FILE" "$DEB"
+chmod 644 "$DEB"
 
 info "Installing (sudo) ..."
-sudo -n apt-get install -y -f "$TMP/$ASSET" || skip "apt-get could not install $ASSET — install manually: $URL"
+sudo -n apt-get install -y "$DEB" || skip "apt-get could not install $(basename "$DEB") — install manually: $GH_URL"
 ok_changed "VeraCrypt $VERSION installed"
-
-# "veracrypt" (no -console suffix) is the legacy package name; purging it does
-# not touch the newly installed veracrypt-console.
-if dpkg-query -W veracrypt &>/dev/null 2>&1; then
-    info "Removing the legacy veracrypt package ..."
-    sudo -n apt-get purge -y veracrypt || warn "Could not purge the legacy veracrypt package"
-fi

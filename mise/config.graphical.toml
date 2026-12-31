@@ -21,13 +21,24 @@
 # targets.
 "apt:wl-clipboard" = "latest"
 
-[dotfiles]
+# A dotfile GROUP, on trial in this one profile: mise remembers what a group
+# deployed, so after the profile is dropped its links show as `orphaned` in
+# `mise bootstrap dotfiles status`, and `... dotfiles apply --prune` removes them.
+#
+# A group normally links everything under its root. The exclude turns that off,
+# leaving only the entries listed (the lint insists on it). mise still lists the
+# root itself, as an entry for `~` that contains nothing.
+[dotfile_groups.graphical]
+root = "~/.dotfiles-mise/home"
+exclude = ["/*"]
+
+[dotfile_groups.graphical.entries]
 # Ghostty 1.3.1 loads BOTH ~/.config/ghostty/config and ~/.config/ghostty/
 # config.ghostty, the latter winning on conflicting keys (verified with
 # `ghostty +show-config`). The settings live in config.ghostty because the
 # extension gets it syntax highlighting; `config` is empty but canonical.
-"~/.config/ghostty/config" = { mode = "symlink" }
-"~/.config/ghostty/config.ghostty" = { mode = "symlink" }
+"~/.config/ghostty/config" = { source = "~/.dotfiles-mise/home/.config/ghostty/config", mode = "symlink" }
+"~/.config/ghostty/config.ghostty" = { source = "~/.dotfiles-mise/home/.config/ghostty/config.ghostty", mode = "symlink" }
 
 # `mise doctor project` — see the health-checks section of config.toml.
 [doctor.checks.nerd-font]

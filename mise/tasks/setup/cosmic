@@ -47,8 +47,8 @@ UDEV_RULE="/etc/udev/rules.d/45-ddcutil-i2c.rules"
 USER="${USER:-$(id -un)}"
 
 if ! getent group i2c &>/dev/null; then
-    # [bootstrap.groups.i2c] creates it at bootstrap step 0, long before this
-    # task runs at step 15 — so a missing group means the accounts step was
+    # [bootstrap.groups.i2c] creates it long before this
+    # task runs, so a missing group means the accounts step was
     # skipped or could not elevate, not that anything here should create it.
     skip "No i2c group yet — run 'mise bootstrap' from a terminal (it needs sudo once)"
 fi

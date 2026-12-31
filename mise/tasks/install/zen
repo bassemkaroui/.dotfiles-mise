@@ -25,9 +25,8 @@ DO_UPDATE="${usage_update:-false}"
 CURRENT="$(zen_installed_version)"
 [[ -n "$CURRENT" ]] && ok "Zen installed: $CURRENT"
 
-zen_fetch_release || skip "Could not reach the GitHub releases API"
-LATEST="$(zen_latest_version)"
-[[ -n "$LATEST" ]] || skip "Could not determine the latest Zen version"
+zen_find_latest
+LATEST="$ZEN_LATEST"
 ok "Latest Zen release: $LATEST"
 
 if [[ -n "$CURRENT" ]]; then
@@ -43,7 +42,7 @@ if [[ -n "$CURRENT" ]]; then
     info "Upgrading Zen $CURRENT → $LATEST ..."
 fi
 
-zen_install_tarball "$LATEST" "$(zen_tarball_url)"
+zen_install_tarball "$LATEST"
 
 [[ -x "$ZEN_BIN" ]] || fail "Zen install finished but $ZEN_BIN is not executable"
 ok "Zen ready: $ZEN_BIN ($(zen_installed_version))"

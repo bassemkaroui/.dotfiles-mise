@@ -13,7 +13,7 @@
 
 # ── i2c access for ddcutil (the declarative half) ─────────────────────────────
 # The group and the udev rule are DECLARED, not scripted: mise converges them at
-# bootstrap step 0 (accounts) and step 3 (files), and `mise bootstrap status` /
+# its accounts and files steps, and `mise bootstrap status` /
 # `mise bootstrap plan` report drift that a script could only repair silently.
 #
 # THESE TWO STEPS NEED ROOT AND THEY FAIL CLOSED. Measured on 2026.8.16: with a

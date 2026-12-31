@@ -26,10 +26,14 @@
 	followTags = true
 
 [core]
-	editor = nvim
-	pager = delta
+	# No `editor`: git then uses $EDITOR, which the shells set to nvim only where
+	# it exists. Naming nvim here made every commit fail without the profile.
+	#
+	# The fallbacks are for programs started outside a shell (an IDE, cron): they
+	# don't have mise's tools on PATH.
+	pager = "if command -v delta >/dev/null; then delta; else less -FRX; fi"
 [interactive]
-	diffFilter = delta --color-only
+	diffFilter = "if command -v delta >/dev/null; then delta --color-only; else cat; fi"
 [delta]
 	navigate = true
 	side-by-side = true

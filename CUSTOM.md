@@ -20,17 +20,12 @@ and which may also carry plain settings as `[env]`.
 ## How it is wired
 
 `mise/config.custom.toml` is symlinked to `~/.config/mise/conf.d/50-custom.toml`,
-where mise loads it alongside this repo's config. Both entry points below also
-run `mise trust` on it. On mise 2026.7.x that was essential — an untrusted
-drop-in was *silently ignored*, no prompt, no error, so the companion looked
-wired up and deployed nothing. On 2026.9.15 a never-trusted drop-in in the
-global `conf.d` loads in full (re-verified), so the call is now belt and braces,
-kept because it is free. Two things create the link, deliberately:
+where mise loads it alongside this repo's config. Two things create the link:
 
 | Where | When | Why both |
 |---|---|---|
-| `install.sh` (step 4b) | the clone already exists | so the companion's entries are visible to the collision lint, the old-repo guard and the **conflict backup**, all of which run before `mise bootstrap` |
-| `setup:custom-hookup` | inside `[tasks.bootstrap]`, step 12 | the fresh machine, where the companion is *cloned by that task* — long after `install.sh` has finished. It repeats the trust, lint and backup work for the same reason |
+| `install.sh` | the clone already exists | the companion's entries are then covered by the lint and the **conflict backup**, which run before `mise bootstrap` |
+| `setup:custom-hookup` | first step of the task chain | the fresh machine, where that task *clones* the companion. It does the same lint and backup |
 
 `setup:custom-hookup` also clones the companion when it is missing, deriving the
 URL from this repo's `origin` by naming convention
@@ -48,14 +43,13 @@ Each of these is a way to break **every** machine, not just the companion:
    silently look for the file in `~/.dotfiles-mise/home/`. This applies to
    `[bootstrap.files]` too, should the companion ever declare one — same
    resolution, worse failure: `mise bootstrap files status` dies outright rather
-   than reporting one bad entry, at bootstrap step 3, taking dotfiles and tools
-   with it. Inline `content` sidesteps it entirely. `lint-config.py --live`
+   than reporting one bad entry, taking dotfiles and tools with it. Inline `content` sidesteps it entirely. `lint-config.py --live`
    checks both namespaces.
 2. **Never declare `settings.dotfiles.root`, and never declare a key this repo
-   declares.** Precedence between sibling configs is undefined — the loser is
-   silent and arbitrary. `scripts/lint-config.py --live` enforces this; both
-   `install.sh` and `setup:custom-hookup` run it, and the task *removes the link
-   again* if it fails.
+   declares.** `scripts/lint-config.py --live` enforces this; both `install.sh` and
+   `setup:custom-hookup` run it, and *remove the link again* if the companion's
+   own files fail. (Your machine's `config.local.toml` may override; the companion
+   may not.)
 3. **Every source must exist whenever the config file is loaded.** A missing
    explicit source aborts the **entire** `mise bootstrap dotfiles apply` — this repo's entries
    included, machine-wide. The reverse is harmless: if the companion clone is
@@ -70,8 +64,10 @@ Each of these is a way to break **every** machine, not just the companion:
    not rewrite the sources, so a non-default location needs those paths edited
    to match.
 
-No `[tools]`, `[bootstrap.*]` or `[tasks]` in the companion: those belong here,
-where they are linted and reviewed. `[env]` is fine, since it is data. Its keys are
+No `[bootstrap.*]` or `[tasks]` in the companion: those belong here, where they are
+linted and reviewed. No `[tools]` in `config.custom.toml` either: mise would record
+them in this repo's public `mise.lock`. A private tool goes in a
+`config.<profile>.local.toml`, which gets a lockfile of its own. `[env]` is fine, since it is data. Its keys are
 collision-linted like everything else, so a variable is declared in one file only.
 
 It may **not** declare a `[dotfiles]` target under `~/.config/mise/`. `lint-config.py
@@ -84,8 +80,7 @@ One exception is worth knowing about but is **not** taken today: `[bootstrap.use
 needs a literal user name (mise rejects `[bootstrap.users."{{ env.USER }}"]`), so
 the companion is the only place that *could* declare this machine's group
 membership or login shell. It stays in `setup:cosmic` and
-`setup:login-shell-fallback` because the accounts step is bootstrap step **0** and
-fails closed: on a machine where the membership is genuinely missing — the only
+`setup:login-shell-fallback` because the accounts step runs first and fails closed: on a machine where the membership is genuinely missing — the only
 machine where the declaration would do anything — an unattended run would abort
 before packages, dotfiles and tools. See `.claude/docs/mise_behaviours.md` 32.
 
@@ -109,24 +104,6 @@ in the companion, private, to commit when you like. `commands/`, `skills/` and
 `agents/` are `symlink-each` with `manifest = "git"`: `git add` a new file or it does
 not deploy.
 
-They were in the public repo until 2026-12-31. On a machine set up before that,
-update mise first (`mise self-update`; a release under 24 hours old also needs
-`--minimum-release-age 0s`). Claude Code and `glab` have probably written into the
-old public files there, and `git pull` refuses while they have local changes:
-
-```bash
-cd ~/.dotfiles-mise
-git diff -- home/.claude home/.gitconfig          # note anything worth keeping
-git checkout -- home/.claude home/.gitconfig      # discards it here
-```
-
-Then pull **both** repos and run `mise bootstrap --yes`. Carry what you noted into the
-companion's `home/.claude/` or the new `~/.gitconfig`; every machine now shares the
-companion's Claude settings. With only the
-public one pulled, the Claude links dangle until the companion follows. With only
-the companion pulled, the live lint reports a collision and unlinks it until the
-public repo follows. Neither loses data (all three orders measured).
-
 ## Adding a file
 
 ```bash
@@ -135,15 +112,12 @@ $EDITOR ~/.dotfiles-custom-mise/mise/config.custom.toml   # one line
 mise run setup:custom-hookup
 ```
 
-That is the whole workflow. The old repo needed a `setup:custom-dotfiles` task,
-tag directories and an INI tracker (`.custom-packages`) to do this; all of that
-was stow bookkeeping and is gone.
+That is the whole workflow.
 
 ## Device variants
 
 A file that differs per machine is **one** template branching on the profiles in
-`~/.config/mise/miserc.toml` — the replacement for the old `tag-laptop` /
-`tag-desktop` directories:
+`~/.config/mise/miserc.toml`:
 
 ```toml
 "~/.ssh/config" = { source = "~/.dotfiles-custom-mise/templates/ssh_config.tmpl", mode = "template" }

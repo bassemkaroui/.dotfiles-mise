@@ -3,40 +3,24 @@
 #MISE raw=true
 #USAGE flag "--yes" help="Delete without confirming"
 #USAGE flag "--dry-run" help="Only report what would be removed"
+#USAGE flag "--check" help="Like --dry-run, but exit 1 when something is stale"
 set -euo pipefail
 
-# What mise's own removal path does and does not cover — both halves measured
-# on 2026.8.16 in a throwaway $HOME:
+# mise removes the links of a file deleted from a symlink-each directory, and
+# those of a dropped profile through `mise bootstrap unapply`. It forgets an entry
+# that was deleted from the config before being unapplied (`mise bootstrap dotfiles
+# unapply <target>` FIRST, then delete the entry), and nothing reports the link.
 #
-#   - It DOES track symlink-each links, in $MISE_STATE_DIR/dotfiles/<hash>.toml
-#     (source, target, one [[links]] block per file). Delete a source file — or
-#     drop it from the git manifest — and the next `mise bootstrap dotfiles
-#     apply` removes the link it left behind, keeping the directory. The
-#     "mise keeps no state database" this comment used to open with was wrong;
-#     mise_behaviours #8 has been corrected.
-#   - It does NOT cover removing the ENTRY. `mise bootstrap dotfiles unapply`
-#     reads the LIVE config, so deleting the entry first leaves it nothing to
-#     unapply: the next apply prints "no dotfiles configured" and every link
-#     stays — source intact, so not even dangling. The supported order is
-#     therefore `mise bootstrap dotfiles unapply <target>` FIRST, then delete
-#     the entry.
-#
-# This task is the reaper for what is left over: links whose SOURCE is gone — a
-# renamed or removed config.<profile>.toml, a whole-dir link from a profile that
-# is no longer loaded, a conf.d drop-in whose companion clone was deleted — plus
-# anything orphaned before the unapply-first rule was written down. Nothing else
-# reports those: `mise config ls`, `mise bootstrap dotfiles status` and `doctor`
-# all stay quiet while the profile's settings silently stop applying.
-#
-# It only ever removes symlinks that (a) are dangling and (b) point into this
-# repo. Real files, and links to anything else, are never touched. A link whose
-# source still exists is never stale by this definition, which is exactly why
-# the unapply-first rule matters.
+# This removes links that (a) are dangling and (b) point into this repo or the
+# companion one: a removed config.<profile>.toml, a renamed dotfile. Real files and
+# links to anything else are never touched. A link whose source still exists is
+# not stale by this definition, which is why the unapply-first rule matters.
 
 REPO="${DOTFILES_MISE_REPO:-$HOME/.dotfiles-mise}"
 CONF="${MISE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/mise}"
 
 DRY_RUN="${usage_dry_run:-false}"
+CHECK="${usage_check:-false}"
 ASSUME_YES="${usage_yes:-false}"
 
 info() { printf '\033[1;34m[INFO]\033[0m %s\n' "$*"; }
@@ -81,9 +65,9 @@ owned() { # <link target> [subdir under the root]
 
 stale=()
 
-# 1. mise's own config links (~/.config/mise/config*.toml, tasks)
+# 1. mise's own config links (~/.config/mise: config*.toml, lockfiles, tasks)
 shopt -s nullglob
-for link in "$CONF"/config*.toml "$CONF/tasks"; do
+for link in "$CONF"/config*.toml "$CONF"/mise*.lock "$CONF/locks" "$CONF/tasks"; do
     [[ -L "$link" ]] || continue
     target="$(readlink "$link")"
     owned "$target" || continue
@@ -116,32 +100,24 @@ for link in "$CONF"/conf.d/* "$CONF"/config.*.local.toml; do
     fi
 done
 
-# 2. Deployed dotfiles. Scan ~ shallowly plus the XDG trees, where nested
-#    targets live (a flat -maxdepth would miss ~/.config/a/b/c).
-while IFS= read -r -d '' link; do
-    target="$(readlink "$link")"
-    owned "$target" "/home" || continue
-    [[ -e "$link" ]] || stale+=("$link")
-done < <(
-    find "$HOME" -maxdepth 1 -type l -print0 2>/dev/null
-    # ~/.claude and ~/.gnupg hold managed links too (per-file, D8). The
-    # symlink-each dirs under ~/.claude are the least likely to need us now
-    # that mise prunes a deleted source's link itself (see the header), but a
-    # machine that never runs another apply still has them, and a copy-mode
-    # entry is never pruned at all. ~/.themes holds the gnome profile's
-    # whole-dir theme links — the clearest case of the removal problem this
-    # task exists for: drop the profile and the links stay, pointing at a
-    # config file mise no longer loads.
-    for d in "$HOME/.config" "$HOME/.local/share" "$HOME/.local/bin" "$HOME/.claude" "$HOME/.claude-2" "$HOME/.gnupg" "$HOME/.themes"; do
-        # -path prune: ~/.local/share/mise is mise's whole tool tree (tens of
-        # thousands of files, none of them ours) and ~/.claude*/projects is
-        # session history.
-        [[ -d "$d" ]] && find "$d" \
-            \( -path "$HOME/.local/share/mise" -o -path "$HOME/.claude/projects" \
-            -o -path "$HOME/.claude-2/projects" \) -prune \
-            -o -type l -print0 2>/dev/null
-    done
+# 2. Deployed dotfiles. `find` does the matching: starting a readlink for every
+#    link in ~/.local/share took minutes. A companion link counts only while the
+#    companion is there, or a clone that is merely missing would cost its links.
+#    ~/.local/share/mise is mise's own tool tree, */projects is session history.
+patterns=()
+for r in "${ROOTS[@]}"; do patterns+=(-o -lname "$r/home/*"); done
+[[ ! -d "$CUSTOM_DIR/mise" ]] || patterns+=(-o -lname "$CUSTOM_DIR/home/*")
+dirs=()
+for d in .config .local/share .local/bin .claude .claude-2 .gnupg .ssh .themes .git-template; do
+    [[ -d "$HOME/$d" && ! -L "$HOME/$d" ]] && dirs+=("$HOME/$d")
+done
+mapfile -d '' -t dangling < <(
+    find "$HOME" -maxdepth 1 -xtype l \( "${patterns[@]:1}" \) -print0 2>/dev/null || true
+    ((${#dirs[@]} == 0)) || find "${dirs[@]}" \
+        \( -path "$HOME/.local/share/mise" -o -path "$HOME/.claude*/projects" \) -prune \
+        -o -xtype l \( "${patterns[@]:1}" \) -print0 2>/dev/null || true
 )
+stale+=(${dangling[@]+"${dangling[@]}"})
 shopt -u nullglob
 
 if [[ ${#stale[@]} -eq 0 ]]; then
@@ -158,6 +134,7 @@ if [[ "$DRY_RUN" == "true" ]]; then
     info "--dry-run: nothing removed"
     exit 0
 fi
+[[ "$CHECK" != "true" ]] || exit 1
 
 if [[ "$ASSUME_YES" != "true" ]]; then
     read -rp "Remove these ${#stale[@]} symlink(s)? [y/N] " a || a=n

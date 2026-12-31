@@ -10,8 +10,7 @@ Failure modes real machines have hit, and the ones the design anticipates. Sever
 ### `repos: ~/x has local changes; commit, stash, or clean them before bootstrap`
 
 Any **untracked, non-gitignored** file in any `[bootstrap.repos]` clone aborts the whole
-bootstrap at step 3 — before `[dotfiles]`, tools and the entire task chain. One file in one clone
-is enough.
+bootstrap — before `[dotfiles]`, tools and the entire task chain. One file in one clone is enough.
 
 Gitignored files are fine, which makes the cheapest fix local to the clone and needing no
 upstream change:
@@ -21,12 +20,12 @@ printf '<name>\n' >> <clone>/.git/info/exclude
 ```
 
 This is not hypothetical: shell completions generated into `~/.oh-my-zsh/completions/` did exactly
-this. `install.sh` pre-flights `mise bootstrap repos status --json` and refuses with the paths and
-the remedies; `mise run update:repos` reports the same set.
+this. `mise bootstrap --yes --skip-dirty` leaves such a clone alone and continues; `install.sh` and
+`setup:profiles` do that. `mise run update:repos` lists the affected clones.
 
 ### `sudo requires a password but no TTY is available`
 
-Bootstrap step 0 (`accounts`) or step 3 (`files`) has a pending change that needs root, and mise
+The `accounts` or the `files` step has a pending change that needs root, and mise
 cannot ask for a password: no controlling terminal *and* no passwordless sudo. It prints the exact
 command it wanted to run and **exits 1, skipping every later step** — dotfiles, tools and the whole
 imperative tail. `system_packages.sudo = false` does not soften this; it fails the same way with a
@@ -65,10 +64,10 @@ git -C ~/.tmux reset --hard origin/master
 
 ### `files: sources do not exist`
 
-A `[dotfiles]` entry with an **explicit** `source` that isn't there aborts the *entire* apply.
+A `[dotfiles]` entry whose source isn't there aborts the *entire* apply.
 Nothing deploys — not the other thirty entries, not `.zshrc`.
 
-Usually this means an entry points at something a later bootstrap step creates. Those links belong
+Usually this means an entry points into a clone that is missing. Those links belong
 in `setup:repo-links`, where a missing clone is only a warning. `python3 scripts/lint-config.py`
 catches it before you push.
 
@@ -93,11 +92,27 @@ before applying anything. If that command fails, the *whole* apply aborts and no
   A `>` redirect into any deployed target does this, `sandbox/mkhome.sh`'s fake `$HOME` included:
   every target in there is a symlink into the real working tree.
 
-### A task in the chain failed and everything after it was skipped
+### `These failed; everything else was set up`
 
-By design: a non-zero `{ task = "x" }` member aborts every later member. Find the first failure,
-not the last. If the cause is environmental (no network, no sudo, no desktop session), the task
-should have used `skip` — that is a bug in the task, and worth fixing rather than working around.
+`setup:optional` ran every optional task and lists the ones that failed. Re-run each by name; its own
+output says why. A failure before that step (`setup:custom-hookup`, `setup:repo-links`, …) stops the
+chain. If the cause is environmental (no network, no sudo, no desktop session), the task should have
+used `skip`: that is a bug in the task.
+
+### `mise version 2026.12.22 is required`
+
+`mise self-update` still works in that state. A release less than a day old also needs
+`--minimum-release-age 0s`.
+
+### A tool fails its checksum
+
+The lockfile records what was published when it was made. If upstream replaced the file on purpose,
+`mise run update:tools` records the new one; read the diff before committing it.
+
+### `git pull` refuses because of `mise/mise.lock`
+
+mise added a tool there that this repo does not declare, usually one a personal task uses. Drop it:
+`git -C ~/.dotfiles-mise checkout -- mise`.
 
 ### `ERROR task not found`
 
@@ -141,14 +156,7 @@ mise trust ~/.config/mise/conf.d/50-custom.toml  # un-ignore / trust it
 ```
 
 Otherwise check the link resolves (`ls -lL`) and that `lint-config.py --live` passes —
-`setup:custom-hookup` removes the link when it does not.
-
-### A `[dotfiles]` entry never deploys and nothing complains
-
-An entry with **no source** (mirroring `dotfiles.root`) whose file is missing is silently ignored:
-it never deploys, never appears in `mise bootstrap dotfiles status`, and `--missing` still exits 0.
-A typo'd target is invisible forever with every check green. `lint-config.py` stats every source
-precisely because mise won't.
+`setup:custom-hookup` removes the link when the companion's own files do not.
 
 ### Deselecting a profile left its files behind
 
@@ -193,8 +201,9 @@ they answer different questions.
 `mode = "symlink"` in the same position refuses. Template mode also replaces a symlink without
 comment.
 
-`install.sh` moves conflicting targets aside to `<file>.pre-mise.bak` before the first apply. If
-you got here anyway, that backup is where to look.
+`install.sh`, `setup:profiles` and `setup:custom-hookup` move conflicting targets aside to
+`<file>.pre-mise.bak` first, and put them back if the run ends without replacing them. A bare
+`mise bootstrap` does not. If you got here anyway, that backup is where to look.
 
 ### mise suggested `--force` / `--force-dotfiles`
 
@@ -211,8 +220,14 @@ re-creates an absent `~/.gitconfig`, and `mise doctor project` reports one that 
 
 ### `cannot pull with rebase: You have unstaged changes` on `home/.claude` or `home/.gitconfig`
 
-A machine from before 2026-12-31, where tools wrote into those files through their links. Both have
-moved; CUSTOM.md, *Claude Code*, has the steps.
+A machine from before 2026-12-31, where tools wrote into those files through their links. They have
+moved. Note anything worth keeping, discard it here, then pull **both** repos and bootstrap:
+
+```bash
+cd ~/.dotfiles-mise
+git diff -- home/.claude home/.gitconfig
+git checkout -- home/.claude home/.gitconfig
+```
 
 ### Claude Code lost its settings after a pull
 
@@ -234,7 +249,7 @@ unavailable (a typo, a repo that is not configured, a release that dropped it) �
 mise on `PATH`:
 
 ```bash
-mise --version            # ≥ 2026.12.22? `mise doctor project` checks this too
+mise --version            # ≥ 2026.12.22?
 apt-cache policy <pkg>    # is there a candidate at all?
 ```
 
@@ -254,7 +269,7 @@ Not `mise bootstrap --update` as a fix: besides the lists, it pulls every unpinn
 ### Cloning dies with `RPC failed; curl 56 GnuTLS recv error (-24)`
 
 apt's git is linked against `libcurl-gnutls`, which truncates large packs over HTTP/2 on some
-networks. `[bootstrap.repos]` clones at step 3 with whatever git is on `PATH` — on a fresh
+networks. `[bootstrap.repos]` clones with whatever git is on `PATH` — on a fresh
 machine, apt's — while the OpenSSL-linked `conda:git` is a `[tools]` entry installed much later.
 
 `install.sh` detects the linkage and exports an `http.version=HTTP/1.1` override for the run. By
@@ -271,8 +286,7 @@ through mise-versions.jdx.dev, not api.github.com. Measured with no token anywhe
 this repo declares resolved with 4 GitHub API requests (neofetch and resvg fall back to it), and
 installing the non-registry set added 2 — against the 60/hour unauthenticated budget. What
 still hits the API directly: private repos, a mise-versions failure other than a 404, and this
-repo's own tasks that `curl` GitHub (`gh_curl` in `lib/profile.sh` — fonts, ghostty, obsidian,
-veracrypt, zen). For those, export `GITHUB_TOKEN` / `MISE_GITHUB_TOKEN` or log `gh` in;
+repo's own tasks that ask GitHub for a release (`lib/github.sh` — ghostty, obsidian, veracrypt, zen). For those, export `GITHUB_TOKEN` / `MISE_GITHUB_TOKEN` or log `gh` in;
 `install.sh` passes on the first of `$MISE_GITHUB_TOKEN` → `$GITHUB_TOKEN` → `$GH_TOKEN` →
 `gh auth token` it finds.
 
@@ -295,11 +309,9 @@ Measured floors: `0.26.11 = 2.39`, `0.25.10 = 2.34`, `0.24.7 = 2.29`.
 
 ### `install.sh` refuses to run
 
-It checks four things and refuses rather than half-deploy: the clone must be at
-`~/.dotfiles-mise`, `~/.config` must be the default, an existing mise must be ≥ 2026.12.22 (older
-releases silently drop parts of the config or don't know `--skip-dirty` — it
-does not upgrade mise for you: `mise self-update`), and no `[dotfiles]` target or repo path may
-still resolve into an old stow deployment. The messages name the offending path.
+The clone must be at `~/.dotfiles-mise`, `~/.config` must be the default, `curl`, `git` and `python3`
+must be installed, mise must be ≥ 2026.12.22 (it does not upgrade mise for you), the config must pass
+the lint, and no declared clone may be a clone of something else. The messages name the path.
 
 ### `~/.ssh` or `~/.gnupg` has the wrong mode
 
@@ -423,7 +435,7 @@ mise trust --show                      # what is trusted
 mise doctor                            # dirs, settings and their source files
 mise doctor project                    # this repo's [doctor.checks] — the probes plain doctor skips
 mise tasks                             # every task and its description
-mise run cleanup --dry-run         # dangling links into this repo
+mise run cleanup --dry-run         # dangling links into this repo or the companion
 python3 scripts/lint-config.py --live   # collisions against the machine's conf.d
 ```
 

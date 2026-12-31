@@ -17,6 +17,10 @@
 
 require_gpg() {
     have gpg || fail "gpg not found in PATH — install gnupg (apt install gnupg) and retry"
+    # Every task reads the keyring through a pipeline that hides gpg's own
+    # failure, and a broken gpg.conf then looks like an empty keyring.
+    local err
+    err="$(gpg --batch --list-secret-keys 2>&1 >/dev/null)" || fail "gpg cannot read the keyring: $err"
 }
 
 # Field separator for secret_keys_stream output. ASCII Unit Separator (0x1F) —
@@ -29,6 +33,8 @@ GPG_FS=$'\x1f'
 #   type: "pri" for a primary key row, "sub" for a subkey row
 #   uid is empty on "sub" rows (it belongs to the primary)
 #   expires_epoch is empty when the key has no expiration
+# Revoked subkeys are left out, and a revoked primary has no expiry: neither is
+# ever renewed, so reporting one as expired would be a permanent false alarm.
 secret_keys_stream() {
     gpg --list-secret-keys --with-colons --fixed-list-mode 2>/dev/null \
         | awk -F: -v FS_OUT="$GPG_FS" '
@@ -40,7 +46,7 @@ secret_keys_stream() {
         }
         $1 == "sec" {
             emit_primary()
-            pri_exp = $7; pri_caps = $12
+            pri_exp = ($2 == "r") ? "" : $7; pri_caps = $12
             pri_fpr = ""; pri_uid = ""; pri_emitted = 0
             state = "need_pri_fpr"
             next
@@ -58,7 +64,7 @@ secret_keys_stream() {
         $1 == "ssb" {
             emit_primary()
             sub_exp = $7; sub_caps = $12
-            state = "need_sub_fpr"
+            state = ($2 == "r") ? "" : "need_sub_fpr"
             next
         }
         $1 == "fpr" && state == "need_sub_fpr" {
@@ -94,7 +100,10 @@ days_remaining() {
     [[ -z "$epoch" ]] && return 0
     local now
     now="$(date +%s)"
-    printf '%d' "$(((epoch - now) / 86400))"
+    local left=$((epoch - now))
+    # Round down, so a key that expired an hour ago is at -1 and not at 0.
+    ((left >= 0)) || left=$((left - 86399))
+    printf '%d' "$((left / 86400))"
 }
 
 # Classify: none | ok | warn | expired.
@@ -199,7 +208,8 @@ print_expiry_row() {
 # and the old ones are pruned below so they do not accumulate forever.
 backup_keyring() {
     local home_dir out
-    home_dir="${GNUPGHOME:-$HOME/.gnupg}"
+    # Resolved: tar would archive a symlinked keyring as one link, without a key.
+    home_dir="$(readlink -f "${GNUPGHOME:-$HOME/.gnupg}")"
     if [[ ! -d "$home_dir" ]]; then
         return 0 # nothing to lose yet
     fi

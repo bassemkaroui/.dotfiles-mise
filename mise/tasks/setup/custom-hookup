@@ -25,37 +25,12 @@ source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../lib/profile.sh"
 # config once trusted — and apply it. The contract the companion must honour is
 # in CUSTOM.md.
 #
-# install.sh creates the same link earlier, before its guard/backup/lint block,
-# for machines where the clone already exists. This task is the other entry
-# path: the fresh machine, where the companion is cloned right here, at
-# bootstrap step 12 — long after install.sh finished. That is why every safety
-# check install.sh performs is repeated below: trust, live lint, backup.
-
-CUSTOM_DIR="${DOTFILES_CUSTOM_MISE_DIR:-$HOME/.dotfiles-custom-mise}"
-DROPIN="$CONF/conf.d/50-custom.toml"
-SOURCE_CONF="$CUSTOM_DIR/mise/config.custom.toml"
-
-# The companion's per-profile files, linked next to miserc.toml under their own
-# names: mise loads config.<profile>.local.toml only while <profile> is selected,
-# and `mise bootstrap unapply <profile>` removes what one deployed. A dotted
-# conf.d name does neither, and entry `variants` do not unapply (all measured on
-# 2026.12.22). install.sh step 4b makes the same links.
-PROFILE_LINKS=()
-link_profile_configs() {
-    local src dst
-    for src in "$CUSTOM_DIR"/mise/config.*.local.toml; do
-        [[ -f "$src" ]] || continue
-        dst="$CONF/$(basename "$src")"
-        if [[ -e "$dst" && ! -L "$dst" ]]; then
-            warn "$dst is a real file, not our symlink — leaving it alone"
-            continue
-        fi
-        PROFILE_LINKS+=("$dst")
-        [[ "$(readlink "$dst" 2>/dev/null || true)" == "$src" ]] && continue
-        ln -sfn "$src" "$dst"
-        ok_changed "Linked $dst → $src"
-    done
-}
+# install.sh makes the same links when the clone already exists. This task is the
+# other way in: the fresh machine, where the companion is cloned right here, long
+# after install.sh prepared everything. That is why the lint and the backup are
+# repeated below. Both use lib/deploy.sh.
+# shellcheck source=../lib/deploy.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../lib/deploy.sh"
 
 # ─── Clone it, so a fresh machine needs no manual git clone ───────────────────
 #
@@ -123,145 +98,53 @@ fi
 
 # ─── Hook it up ───────────────────────────────────────────────────────────────
 
-if [[ ! -f "$SOURCE_CONF" ]]; then
+if [[ ! -f "$CUSTOM_CONF" ]]; then
     warn "$CUSTOM_DIR has no mise/config.custom.toml — nothing to hook up"
     warn "(the companion repo is data + one config file; see CUSTOM.md)"
     exit 0
 fi
 
-mkdir -p "$CONF/conf.d"
-
-if [[ -e "$DROPIN" && ! -L "$DROPIN" ]]; then
-    warn "$DROPIN exists and is a real file, not our symlink — leaving it alone"
-    warn "(move it aside if you meant the companion repo to own it)"
+link_companion
+((${#LINKED[@]} > 0)) || ok "Companion repo already linked"
+if [[ "$(readlink "$DROPIN" 2>/dev/null || true)" != "$CUSTOM_CONF" ]]; then
+    warn "$DROPIN is not the companion's — move it aside, then re-run this task"
     exit 0
 fi
 
-current_target="$(readlink "$DROPIN" 2>/dev/null || true)"
-FIRST_LINK=false
-if [[ "$current_target" == "$SOURCE_CONF" ]]; then
-    ok "Companion drop-in already linked: $DROPIN"
-else
-    ln -sfn "$SOURCE_CONF" "$DROPIN"
-    FIRST_LINK=true
-    ok_changed "Linked $DROPIN → $SOURCE_CONF"
-fi
-
-# Belt and braces. On 2026.7.x an UNTRUSTED conf.d drop-in was SILENTLY IGNORED
-# (verified 2026-07-21: status exit 0, no trust message, entries absent) — the
-# companion would look wired up and deploy nothing, and setup:git-signing, the
-# very next chain step, would no-op forever. Re-verified on 2026.9.15 it is not:
-# a never-trusted drop-in in the global conf.d loads in full ([dotfiles], [env]
-# templates, [tasks]) with `mise trust --show` listing nothing, and only an
-# explicit `mise trust --ignore` hides it. The call stays because it costs
-# nothing and the old behaviour cost a whole companion. install.sh trusts every
-# conf.d file in its step 6; this task runs long after that loop.
-link_profile_configs
-for f in "$DROPIN" ${PROFILE_LINKS[@]+"${PROFILE_LINKS[@]}"}; do
-    mise trust "$f" >/dev/null 2>&1 || warn "Could not \`mise trust\` $f"
-done
-
 # ─── Validate BEFORE applying ─────────────────────────────────────────────────
-# The drop-in is now loadable by every mise command on this machine, and two of
-# its possible defects are machine-wide rather than local: a key that collides
-# with the main repo resolves by undefined precedence, and an entry whose
-# explicit source is missing aborts the ENTIRE apply — this repo's entries
-# included. `lint-config.py --live` checks both. If it fails, take the
-# link back out: a companion repo must never be able to break the main one.
-if have python3 && [[ -f "$REPO/scripts/lint-config.py" ]]; then
-    lint_rc=0
-    python3 "$REPO/scripts/lint-config.py" --live || lint_rc=$?
-    case "$lint_rc" in
-        0) ok "Companion config passed the live lint" ;;
-        2) warn "Live lint unavailable on this python — proceeding unchecked" ;;
-        *)
-            rm -f "$DROPIN" ${PROFILE_LINKS[@]+"${PROFILE_LINKS[@]}"}
-            warn "Companion config FAILED the live lint (see above) — links removed."
-            warn "Nothing was applied; the rest of this machine is unaffected."
-            warn "Fix $SOURCE_CONF, then: mise run setup:custom-hookup"
-            exit 0
-            ;;
-    esac
-fi
+# One entry with a missing source aborts the ENTIRE apply, this repo's entries
+# included, so a companion that fails the lint is unlinked again. Only then: the
+# lint reads every machine-local file, and a problem in one the companion does
+# not own (rc 4) says nothing about the companion.
+have python3 || {
+    warn "python3 is missing, so the companion can be neither checked nor backed up — not applying it"
+    unlink_companion
+    exit 0
+}
+lint_rc=0
+python3 "$REPO/scripts/lint-config.py" --live --owner "$CUSTOM_DIR" || lint_rc=$?
+case "$lint_rc" in
+    0) ok "Companion config passed the live lint" ;;
+    2) warn "Live lint unavailable on this python — proceeding unchecked" ;;
+    4) warn "The live lint found a problem outside the companion repo (see above) — fix that file" ;;
+    *)
+        unlink_companion
+        warn "The companion repo FAILED the live lint (see above), so it is not in use."
+        warn "What it deployed earlier stays in place. Fix it under $CUSTOM_DIR/mise, then:"
+        warn "    mise run setup:custom-hookup"
+        exit 0
+        ;;
+esac
 
 # ─── Back up anything it would overwrite, then apply ──────────────────────────
-# install.sh's backup pass ran before this drop-in existed (it is created here,
-# at bootstrap step 12, on a fresh machine), so it could not have seen these
-# targets. It matters most for ~/.ssh/config: a template-mode entry overwrites
-# a pre-existing real file SILENTLY — no error, no backup — where symlink mode
-# refuses (reproduced against a real ~/.ssh/config).
-back_up() {
-    local target="$1" expanded bak n=1
-    expanded="${target/#\~/$HOME}"
-    # Real files only. A symlink is never data to mise, and replacing one is
-    # what an apply is for.
-    [[ -e "$expanded" && ! -L "$expanded" ]] || return 0
-    bak="$expanded.pre-mise.bak"
-    while [[ -e "$bak" ]]; do bak="$expanded.pre-mise.bak$((n++))"; done
-    warn "Backing up $target → $bak before applying the companion repo"
-    mv "$expanded" "$bak" || warn "Could not move $expanded aside"
-}
-
-# On the run that FIRST links the drop-in, read the companion's targets
-# straight out of its TOML rather than asking mise.
-#
-# Why not `mise bootstrap dotfiles status` here: it proved unreliable at exactly
-# this moment. In repeated sandbox runs of this task, the status call issued
-# immediately after creating and trusting the drop-in sometimes did not list the
-# new entries at all, while the `mise bootstrap dotfiles apply` a few lines
-# later applied them — so the backup silently did nothing and the template-mode
-# ~/.ssh/config was destroyed. Reading the file we just linked has no such race,
-# and this is the one moment where being wrong costs a real file. Returns
-# non-zero when it could NOT establish the target list. That distinction is the
-# whole point: "no targets" and "I cannot tell" look identical to a caller that
-# only checks output, and the second one must never be allowed to reach the
-# apply. Exit codes: 3 = no TOML parser (Python < 3.11 without tomli — stock
-# Ubuntu 22.04), 4 = unreadable/malformed config.
-backup_declared_targets() {
-    have python3 || return 1
-    [[ -f "$REPO/scripts/dotfiles-targets.py" ]] || return 1
-    local targets rc=0
-    targets="$(python3 "$REPO/scripts/dotfiles-targets.py" "$SOURCE_CONF")" || rc=$?
-    ((rc == 0)) || return "$rc"
-    while IFS= read -r target; do
-        # `|| continue`, never `&& back_up`: with an empty target list the
-        # latter leaves the loop's status at 1, which under `set -e` exits the
-        # task — and a non-zero task aborts every later step of the bootstrap
-        # chain, taking git-signing and the login-shell fallback with it.
-        [[ -n "$target" ]] || continue
-        back_up "$target"
-    done <<<"$targets"
-}
-
-# The per-profile files' entries go through here too: a declared-targets pass
-# would move ~/.claude-2 files aside even where claude2 is not selected.
-#
-# On later runs the targets are already deployed, so a blanket backup would
-# archive the rendered file again on every bootstrap. Fall back to mise's own
-# drift detection there.
-backup_differing() {
-    have python3 || return 0
-    { mise bootstrap dotfiles status --json 2>/dev/null || true; } \
-        | { python3 "$REPO/scripts/dotfiles-targets.py" --from-status || true; } \
-        | while IFS= read -r target; do
-            [[ -z "$target" ]] || back_up "$target"
-        done
-}
-
-if [[ "$FIRST_LINK" == true ]]; then
-    # If the backup pass cannot run, DO NOT APPLY. The drop-in stays linked, so
-    # the next `mise bootstrap` on a repaired machine converges — but nothing
-    # here is allowed to hand an unprotected apply to template mode, which
-    # replaces a real ~/.ssh/config with no error and no backup.
-    # Without this, a host with no python3 (or with Python < 3.11 and no tomli)
-    # lost that file silently while the task printed "OK".
-    if ! backup_declared_targets; then
-        warn "Could not read the companion's targets (no python3, no TOML parser,"
-        warn "or an unreadable $SOURCE_CONF) — so nothing could be backed up."
-        warn "NOT applying: a template-mode entry overwrites a real file without one."
-        warn "Install python3 (>= 3.11, or python3-tomli), then: mise run setup:custom-hookup"
-        exit 0
-    fi
+# The declared-targets pass runs only when the drop-in is new. Later, those
+# targets are the deployed files, and it would archive them on every bootstrap.
+if ((COMPANION_NEW)) && ! backup_declared "$CUSTOM_CONF"; then
+    warn "Could not read the companion's targets, so nothing could be backed up — NOT applying:"
+    warn "a template-mode entry overwrites a real file without a backup."
+    warn "Needs python3 >= 3.11 or python3-tomli, then: mise run setup:custom-hookup"
+    unlink_companion
+    exit 0
 fi
 backup_differing
 
@@ -288,25 +171,24 @@ backup_differing
 # = "0700" }` entry sets it in the same apply that creates it — including when
 # the directory is created by THIS companion's ~/.ssh/config entry, from a
 # different config file (measured on 2026.9.14).
-if have python3 && [[ -f "$REPO/scripts/dotfiles-targets.py" ]]; then
-    while IFS=$'\t' read -r target source; do
-        # shellcheck disable=SC2088  # a literal "~/" prefix as mise writes it in config, not a path to expand
-        [[ "$target" == "~/.ssh/"* && -n "$source" ]] || continue
-        expanded_source="${source/#\~/$HOME}"
-        [[ -f "$expanded_source" ]] || continue
-        [[ "$(stat -c '%a' "$expanded_source" 2>/dev/null)" == "600" ]] && continue
-        chmod 600 "$expanded_source"
-        ok_changed "Tightened $(basename "$expanded_source") to 0600 (git cannot carry file modes)"
-    done < <(python3 "$REPO/scripts/dotfiles-targets.py" --with-source "$SOURCE_CONF" || true)
-fi
+while IFS=$'\t' read -r target source; do
+    # shellcheck disable=SC2088  # a literal "~/" prefix as mise writes it in config, not a path to expand
+    [[ "$target" == "~/.ssh/"* && -n "$source" ]] || continue
+    expanded_source="${source/#\~/$HOME}"
+    [[ -f "$expanded_source" ]] || continue
+    [[ "$(stat -c '%a' "$expanded_source" 2>/dev/null)" == "600" ]] && continue
+    chmod 600 "$expanded_source"
+    ok_changed "Tightened $(basename "$expanded_source") to 0600 (git cannot carry file modes)"
+done < <(python3 "$REPO/scripts/dotfiles-targets.py" --with-source "$CUSTOM_CONF" || true)
 
 # Apply now rather than leaving it for the next bootstrap: the very next chain
 # step (setup:git-signing) reads ~/.gitconfig.local.example, which this repo
 # deploys. Verified that a chained task can apply within the same bootstrap and
 # the next step sees the result.
-if mise bootstrap dotfiles apply --yes >/dev/null 2>&1 || mise bootstrap dotfiles apply >/dev/null 2>&1; then
+if out="$(mise bootstrap dotfiles apply --yes 2>&1)"; then
     ok "Applied the companion repo's dotfiles"
 else
-    warn "\`mise bootstrap dotfiles apply\` failed after linking the companion repo"
-    warn "(run it by hand to see why: mise bootstrap dotfiles status)"
+    printf '%s\n' "$out" >&2
+    warn "\`mise bootstrap dotfiles apply\` failed after linking the companion repo (see above)"
+    restore_moved
 fi

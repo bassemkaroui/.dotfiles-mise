@@ -95,7 +95,8 @@ def from_status() -> int:
         # would move it aside, keys included.
         if not isinstance(f, dict) or f.get("state") != "differs" or f.get("mode") == "permissions":
             continue
-        if f.get("target"):
+        # "~" is the root of a dotfile group: its entries are listed separately.
+        if f.get("target") and f["target"] != "~":
             print("\n".join(backup_paths(f["target"], f.get("mode"), f.get("source"))))
     return 0
 
@@ -115,9 +116,9 @@ def main() -> int:
     except (OSError, tomllib.TOMLDecodeError) as e:
         print(f"dotfiles-targets: cannot read {args[0]}: {e}", file=sys.stderr)
         return 4
-    entries = data.get("dotfiles")
-    if not isinstance(entries, dict):
-        return 0
+    entries = dict(data.get("dotfiles") or {})
+    for group in (data.get("dotfile_groups") or {}).values():
+        entries.update(group.get("entries") or {})
     for target, value in entries.items():
         if is_permissions_only(value):
             continue

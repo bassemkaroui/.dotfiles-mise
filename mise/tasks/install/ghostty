@@ -9,6 +9,8 @@ set -eo pipefail
 TASK_NAME="install:ghostty"
 # shellcheck source=../lib/profile.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../lib/profile.sh"
+# shellcheck source=../lib/github.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../lib/github.sh"
 
 # Port of the old repo's install:ghostty. Two things are deliberately gone:
 #
@@ -49,16 +51,22 @@ esac
 
 # ─── Latest upstream version ──────────────────────────────────────────────────
 
-LATEST="$(gh_curl -fsSL "https://api.github.com/repos/ghostty-org/ghostty/tags?per_page=1" 2>/dev/null \
-    | grep '"name"' | head -1 | sed -E 's/.*"v([^"]+)".*/\1/' || true)"
-[[ -n "$LATEST" ]] || skip "Could not reach the GitHub API for the latest Ghostty release"
+# From the AppImage repo, whose releases follow Ghostty's own: ghostty-org/ghostty
+# publishes no releases, and its tags mix in other components (vt-1.1.0).
+case "$(uname -m)" in
+    x86_64) arch="x86_64" ;;
+    aarch64 | arm64) arch="aarch64" ;;
+    *) skip "No Ghostty build for architecture $(uname -m)" ;;
+esac
+gh_find pkgforge-dev/ghostty-appimage "Ghostty-[0-9.]+-$arch\\.AppImage"
+LATEST="${GH_TAG#v}"
+LATEST="${LATEST%%+*}" # "1.2.0+1" is a rebuild of 1.2.0
 ok "Latest Ghostty release: $LATEST"
 
 # ─── Already installed? ───────────────────────────────────────────────────────
 
 # Resolve ghostty by absolute path FIRST, then PATH. ~/.local/bin is added to
-# PATH by .zprofile, but not necessarily in THIS process — the note 130 lines
-# down says so, and only fixes PATH *after* installing. So a `mise bootstrap`
+# PATH by .zprofile, but not necessarily in THIS process. So a `mise bootstrap`
 # from a plain bash/CI shell saw no ghostty, skipped the up-to-date check and
 # the --update gate, and re-downloaded + replaced the binary on EVERY run,
 # defeating the "never swap a running terminal's binary" rule at the top of
@@ -89,9 +97,8 @@ fi
 # ─── deb (PPA) ────────────────────────────────────────────────────────────────
 
 if [[ "$METHOD" == "deb" ]]; then
-    # mise's [bootstrap.packages] apt manager can't add a PPA, so this stays
-    # imperative. Every elevation is gated: an unattended bootstrap must not
-    # block on a sudo password prompt.
+    # Every elevation is gated: an unattended bootstrap must not block on a sudo
+    # password prompt.
     sudo_ok || skip "The deb install needs root, and sudo cannot ask for a password here — run 'mise run install:ghostty' in a terminal"
 
     if ! have add-apt-repository; then
@@ -106,27 +113,7 @@ if [[ "$METHOD" == "deb" ]]; then
 # ─── AppImage (no sudo needed) ────────────────────────────────────────────────
 
 elif [[ "$METHOD" == "appimage" ]]; then
-    case "$(uname -m)" in
-        x86_64) arch="x86_64" ;;
-        aarch64) arch="aarch64" ;;
-        *) skip "No Ghostty AppImage for architecture $(uname -m)" ;;
-    esac
-
-    url="$(gh_curl -fsSL "https://api.github.com/repos/pkgforge-dev/ghostty-appimage/releases/latest" 2>/dev/null \
-        | grep '"browser_download_url"' | grep "${arch}\.AppImage\"" | head -1 \
-        | sed -E 's/.*"(https[^"]+)".*/\1/' || true)"
-    [[ -n "$url" ]] || skip "Could not find a Ghostty AppImage download URL for $arch"
-
-    mkdir -p "$HOME/.local/bin"
-    dest="$HOME/.local/bin/ghostty"
-    tmp="$(mktemp)"
-    if ! curl -fSL -o "$tmp" "$url"; then
-        rm -f "$tmp"
-        skip "Failed to download the Ghostty AppImage"
-    fi
-    chmod +x "$tmp"
-    mv "$tmp" "$dest"
-    ok_changed "Ghostty AppImage installed to $dest"
+    install_appimage "Ghostty $LATEST" "$HOME/.local/bin/ghostty"
 
 # ─── snap ─────────────────────────────────────────────────────────────────────
 
@@ -186,7 +173,7 @@ else
     tarball="ghostty-${LATEST}.tar.gz"
     build="$(mktemp -d)"
     trap 'rm -rf "$build"' EXIT
-    curl -fSL -o "$build/$tarball" "https://release.files.ghostty.org/${LATEST}/${tarball}" \
+    curl -fSL "${CURL_LIMITS[@]}" -o "$build/$tarball" "https://release.files.ghostty.org/${LATEST}/${tarball}" \
         || skip "Could not download the Ghostty source tarball"
     # `|| skip`, like every other step here: nothing verifies the tarball's
     # integrity (curl -f catches a bad response, not a truncated-but-200 body),

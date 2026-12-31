@@ -1,14 +1,16 @@
 # Core mise config — self-managed: the [dotfiles] entries below link this file
 # and its profile siblings into ~/.config/mise/, which stays a REAL directory so
 # per-machine state (miserc.toml, conf.d/ drop-ins) lives outside the repo.
-# install.sh breaks the chicken-and-egg on a first run with
-# MISE_GLOBAL_CONFIG_FILE=~/.dotfiles-mise/mise/config.toml mise bootstrap after
-# which plain `mise bootstrap` / `mise bootstrap dotfiles apply` work from any
-# cwd.
+# install.sh makes the same links before the first run.
 #
 # This file owns ALL structure shared by every machine; profile files
 # (config.<profile>.toml) only ADD capability and never redeclare a key that
 # exists here (enforced by scripts/lint-config.py).
+
+# Everything here is written against this release: an older mise lacks `optional`
+# repos and --skip-dirty, and before 2026.9.13 it silently drops the permissions
+# entries below. Keep it equal to MISE_MIN_VERSION in install.sh (the lint checks).
+min_version = "2026.12.22"
 
 [settings]
 activate_aggressive = true
@@ -16,8 +18,13 @@ activate_aggressive = true
 # tool installed only for some project (gcloud) shows up everywhere as a shim
 # that errors "No version is set" — and p10k's gcloud segment calls it.
 activate_shims = false
-go_set_gobin = false
+go.set_gobin = false
 dotfiles.root = "~/.dotfiles-mise/home"
+
+[settings.github]
+# mise asks gh when it needs a token, so no shell has to export one. The command
+# runs at most once per mise command, and a missing gh or login is skipped.
+credential_command = 'gh auth token --hostname "$MISE_CREDENTIAL_HOST"'
 
 [settings.task]
 run_auto_install = false
@@ -26,8 +33,6 @@ run_auto_install = false
 # Core = old runtime.toml (always-on runtimes) + cli.toml + the shell-integration
 # tools .zshrc guards on (previously spread across yazi.toml/neovim.toml).
 [tools]
-# For mise completions and #USAGE task specs
-usage = "latest"
 # language runtimes
 rust = "latest"
 go = "latest"
@@ -83,6 +88,9 @@ jq = "latest"
 "apt:git" = "latest"
 # used by install.sh, tasks, and various tool installers
 "apt:curl" = "latest"
+# ~/.config/git/config declares the LFS filter as required, so without this a
+# clone of a repo that uses LFS fails. Same reason as apt:git for not being a tool.
+"apt:git-lfs" = "latest"
 # cargo: backend builds and general rust development
 "apt:build-essential" = "latest"
 "apt:pkg-config" = "latest"
@@ -119,10 +127,8 @@ jq = "latest"
 
 # ── Hooks ─────────────────────────────────────────────────────────────────────
 # Everything here is unconditional and safe on every machine; anything
-# profile-dependent belongs in a task. ($MISE_ENV did not reach hooks on 2026.9.15;
-# on 2026.12.22 it reaches pre-dotfiles in a full bootstrap — the only case
-# measured, so nothing here relies on it.) Hooks also run in the caller's environment, hence `mise exec --`
-# for anything that needs a [tools] binary on PATH.
+# profile-dependent belongs in a task. Hooks run in the caller's environment,
+# hence `mise exec --` for anything that needs a [tools] binary on PATH.
 [bootstrap.hooks]
 # Existence only — the MODE of ~/.ssh and ~/.gnupg is owned by the two
 # permissions entries at the end of [dotfiles]. Those manage a directory that
@@ -160,16 +166,6 @@ run = [
 # into a probe. Profile-specific checks live in their profile's file, so they
 # only run where that profile is selected. Read-only, all of them: a check that
 # repairs would be a task.
-[doctor.checks.mise-version]
-description = "mise is at least 2026.12.22, the release this config is written against"
-# An older one lacks `optional` repos (12.4), `--skip-dirty` and doctor `depends`
-# (12.21); before 9.13 it silently drops the permissions entries below.
-run = '''
-have="$(mise --version | cut -d' ' -f1)"
-[ "$(printf '%s\n' 2026.12.22 "$have" | sort -V | head -n1)" = 2026.12.22 ]
-'''
-hint = "mise self-update"
-
 [doctor.checks.gitconfig]
 description = "git can read its global config (a corrupt one aborts every dotfiles apply)"
 run = "git config --global --list >/dev/null"
@@ -192,10 +188,11 @@ depends = ["gitconfig", "repo-worktree"]
 hint = "mise bootstrap dotfiles diff shows what differs; mise bootstrap dotfiles apply fixes it (never --force)"
 timeout = "60s"
 
-# No stale-links check, deliberately: `mise run cleanup --dry-run` took 67s of
-# full CPU on a real machine (it walks ~/.local/share, where mise's installs
-# live) and blew any sane timeout, and a cheaper copy of its scan would drift
-# from the task. Run it by hand.
+[doctor.checks.stale-links]
+description = "no link points at a dotfile that is gone"
+run = "mise run cleanup --check"
+hint = "mise run cleanup"
+timeout = "60s"
 
 [doctor.checks.repos-clean]
 description = "no [bootstrap.repos] clone has local changes (one aborts a bootstrap run without --skip-dirty)"
@@ -222,73 +219,45 @@ hint = "mise run setup:login-shell-fallback"
 # ── Imperative tail ───────────────────────────────────────────────────────────
 # Runs after packages/repos/dotfiles/user/tools. Steps run in order, each is
 # idempotent, and each gates itself on $MISE_ENV where it needs to (tasks DO
-# see it, hooks do not).
+# see it).
 #
-# ORDER MATTERS: a step that exits
-# non-zero ABORTS the rest of the chain and fails `mise bootstrap` with its
-# code (verified 2026-07-20). So the steps every machine needs run FIRST, and
-# the optional installs — which depend on the network, on sudo, and on
-# third-party release APIs — run last, where a bad day costs only themselves.
-# Those tasks additionally use lib/profile.sh's `skip` (warn + exit 0) for
-# anything environmental, so even here a failure is not a failed bootstrap.
+# ORDER MATTERS: a step that exits non-zero stops the ones after it and fails
+# `mise bootstrap`. What every machine needs runs first, each step on its own.
+# The rest depends on the network, sudo and other people's release servers, so it
+# goes through setup:optional, which continues past a failure and lists them all
+# at the end. Those tasks use lib/profile.sh's `skip` (warn + exit 0) for anything
+# environmental, so a failure there is worth reading.
 [tasks.bootstrap]
 description = "Imperative tail: the machine state mise can't declare"
 run = [
-    # 1. Wire the private custom repo first: setup:git-signing and the GNOME
-    #    extension manifest both read data it deploys.
+    # The private companion repo first: setup:git-signing and the GNOME
+    # extension manifest both read data it deploys.
     { task = "setup:custom-hookup" },
-    # 2. Links into [bootstrap.repos] clones (oh-my-tmux config, fpp).
+    # Links into [bootstrap.repos] clones (oh-my-tmux config, fpp).
     { task = "setup:repo-links" },
-    # 2a. The remotes a [bootstrap.repos] entry can't declare: it records only
-    #     `origin`, so the nvim config's `upstream` (kickstart) is added here.
-    { task = "setup:repo-remotes" },
-    # 2b. Fold upstream oh-my-tmux template changes into our customized
-    #     tmux.conf.local. ~/.tmux tracks `master`, so the repos step (which
-    #     runs well before this) fast-forwards it every bootstrap; this folds a
-    #     CLEAN template delta in automatically and parks a CONFLICT in a
-    #     `.merged` preview (never breaking the live config or the chain).
-    { task = "update:tmux-local" },
-    # 3. The three every machine needs, headless included.
     { task = "setup:completions" },
     { task = "setup:git-signing" },
     { task = "setup:login-shell-fallback" },
-    # 4. Asks at most once per machine, and only at a terminal (see the task).
-    #    The flag is what makes it once-only: a bare `mise run setup:p10k-icon`
-    #    always opens the picker, so the icon stays changeable by hand.
+    # Asks at most once per machine, and only at a terminal. Without the flag,
+    # as in a `mise run setup:p10k-icon` by hand, it always opens the picker.
     { task = "setup:p10k-icon --if-unanswered" },
-    # 5. Vendor apt repos, in ONE pass with ONE `apt-get update`, before the
-    #    install tasks that need them. Each of those can add its own repo too
-    #    (they must — they can be run by hand on a machine that never ran this),
-    #    so this is an optimisation, not a dependency: without it a full
-    #    bootstrap would refresh apt metadata six times and prompt for sudo six
-    #    times. It no-ops when no profile needs a vendor repo.
-    { task = "setup:apt-repos" },
-    # 6. Profile-gated installs. Each no-ops without its profile.
-    { task = "setup:fonts" },
-    { task = "install:ghostty" },
-    { task = "install:obsidian" },
-    { task = "install:veracrypt" },
-    { task = "install:gnome-extensions" },
-    { task = "setup:cosmic" },
-    # 7. Vendor-repo apps (docker profile, virt, 1password, browsers,
-    #    tailscale). Ordered cheapest-first; install:zen is last because it is
-    #    the only one that downloads a ~100 MB tarball.
-    { task = "install:tailscale" },
-    { task = "install:docker" },
-    { task = "install:1password" },
-    { task = "install:brave" },
-    { task = "install:virtualbox" },
-    { task = "install:vagrant" },
-    { task = "install:zen" },
-    # 8. Services built on the apps above: Nextcloud AIO needs install:docker and
-    #    install:tailscale to have run. A task, not [bootstrap.compose] — the
-    #    task's header has the measured reasons (compose converges at step 7,
-    #    before Docker exists on a fresh machine, and aborts the whole run).
-    { task = "install:nextcloud-aio" },
-    # 9. The TeX Live image the latex profile's wrappers run, after
-    #    install:docker. Last because it is by far the largest download
-    #    (~5.7 GB on a first pull); later runs only compare digests.
-    { task = "install:latex" },
+    # Everything optional; each no-ops without its profile. In order:
+    #   update:tmux-local   folds upstream oh-my-tmux template changes into our
+    #                       tmux.conf.local, or parks a conflict in a preview.
+    #   setup:apt-repos     adds every vendor repo with one `apt-get update`,
+    #                       before the installs that need them. Each of those can
+    #                       add its own too, for when it is run by hand.
+    #   install:nextcloud-aio  needs install:docker and install:tailscale. A task,
+    #                       not [bootstrap.compose]: its header says why.
+    #   install:latex       needs install:docker. Last because it is by far the
+    #                       largest download (~5.7 GB on a first pull).
+    { task = """setup:optional \
+        update:tmux-local setup:fonts setup:apt-repos \
+        install:ghostty install:obsidian install:veracrypt \
+        install:gnome-extensions setup:cosmic \
+        install:tailscale install:docker install:1password install:brave \
+        install:virtualbox install:vagrant install:zen \
+        install:nextcloud-aio install:latex""" },
 ]
 # Not in the chain, by design: setup:cosmic-theme, setup:cosmic-theme-clean and
 # update:gnome-extensions. The first two are menus — a chained task does get a
@@ -323,6 +292,10 @@ run = [
 # repo changes. The glob is config*.toml, not *.toml, so miserc.example.toml
 # isn't linked. No other config file may declare a ~/.config/mise/** target.
 "~/.config/mise/config*.toml" = { source = "~/.dotfiles-mise/mise/config*.toml", mode = "symlink" }
+# The versions "latest" stands for, moved by `mise run update:tools`. mise writes
+# here too when a tool is added or upgraded by hand: commit that or revert it.
+"~/.config/mise/mise*.lock" = { source = "~/.dotfiles-mise/mise/mise*.lock", mode = "symlink" }
+"~/.config/mise/locks" = { source = "~/.dotfiles-mise/mise/locks", mode = "symlink" }
 "~/.config/mise/tasks" = { source = "~/.dotfiles-mise/mise/tasks", mode = "symlink" }
 
 "~/.zshrc" = { mode = "symlink" }
@@ -334,9 +307,10 @@ run = [
 "~/.bash_logout" = { mode = "symlink" }
 
 # fzf key bindings / completion, sourced by the guarded stanza in .zshrc.
-# (The old repo's .fzf.bash came with it but nothing in either repo's .bashrc
-# ever sourced it — consciously dropped, see MIGRATION.md.)
 "~/.fzf.zsh" = { mode = "symlink" }
+
+# Runs one command with $GITHUB_TOKEN set; the shells don't export it.
+"~/.local/bin/with-gh-token" = { mode = "symlink" }
 
 # bat theme. bat's cache lives in ~/.cache, so a per-file entry is enough;
 # `bat cache --build` (post-tools hook) is what makes the theme selectable.
@@ -344,10 +318,9 @@ run = [
 
 # tmux: oh-my-tmux is cloned to ~/.tmux by [bootstrap.repos]. Its own
 # .tmux.conf is linked to ~/.config/tmux/tmux.conf by the setup:repo-links
-# task, NOT by a [dotfiles] entry — an entry with an explicit source that
-# doesn't exist yet aborts the ENTIRE apply (verified), and install.sh's
-# first pass runs dotfiles before repos. tmux.conf.local is ours, so it is a
-# normal entry. ~/.config/tmux/plugins/ stays unmanaged (tpm writes there).
+# task, NOT by a [dotfiles] entry — an entry whose source does not exist
+# aborts the ENTIRE apply. tmux.conf.local is ours, so it is a normal entry.
+# ~/.config/tmux/plugins/ stays unmanaged (tpm writes there).
 "~/.config/tmux/tmux.conf.local" = { mode = "symlink" }
 
 # GitHub CLIs. Only our config is managed — hosts.yml (OAuth token) and
@@ -402,15 +375,7 @@ run = [
 # ~/.ssh (the companion repo's ~/.ssh/config lands in it). Permissions-only
 # entries: no source, no content, never created — mise only chmods what exists.
 #
-# These replaced a chmod hook AND a [bootstrap.directories] pair that doubled
-# it, because neither alone covered every path. Measured on 2026.8.16: the
-# files step that applies [bootstrap.directories] is skipped by `mise bootstrap
-# --only dotfiles` (install.sh's first pass, sandbox/mkhome.sh) and by a
-# standalone `mise bootstrap dotfiles apply`, and the hook could only repair
-# drift silently. These run in every one of those paths (measured on 2026.9.14),
-# and drift shows in `mise bootstrap status` / `dotfiles status` as `differs
-# (permissions differ)` — which makes `dotfiles status --missing` exit 1.
-# `mise bootstrap plan` does NOT cover [dotfiles]; it never did.
+# Drift shows in `mise bootstrap status` as `differs`, and the next apply fixes it.
 #
 # `differs` is also the state install.sh and setup:custom-hookup back up by
 # moving the target aside. Both skip `mode: "permissions"` entries — without

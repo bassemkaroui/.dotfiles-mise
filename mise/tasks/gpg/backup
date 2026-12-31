@@ -39,8 +39,16 @@ if [[ ! -t 0 ]] && [[ -z "${GPG_BACKUP_FORCE_UNATTENDED:-}" ]]; then
     skip "gpg:backup needs a terminal for the two passphrase prompts (set GPG_BACKUP_FORCE_UNATTENDED=1 to try anyway)"
 fi
 
-mkdir -p "$BACKUP_DIR"
-chmod 700 "$BACKUP_DIR"
+if gpg --list-secret-keys --with-colons 2>/dev/null | awk -F: '$1 == "sec" && $15 == "#" { f = 1 } END { exit !f }'; then
+    warn "A primary secret key is not on this machine (offline primary): the backup cannot contain it"
+fi
+
+# Only a directory made here gets its mode set: a USB stick has none to set, and
+# one the user pointed at is theirs.
+if [[ ! -d "$BACKUP_DIR" ]]; then
+    mkdir -p "$BACKUP_DIR"
+    chmod 700 "$BACKUP_DIR" 2>/dev/null || true
+fi
 
 STAGING="$(mktemp -d)"
 chmod 700 "$STAGING"
@@ -74,7 +82,7 @@ EOF
 
 info "Encrypting tarball with AES256 — pick a FRESH passphrase for this backup (not your primary-key passphrase)"
 (umask 077 && tar -cf - -C "$STAGING" . | gpg --symmetric --cipher-algo AES256 -o "$OUT_PARTIAL")
-chmod 600 "$OUT_PARTIAL"
+chmod 600 "$OUT_PARTIAL" 2>/dev/null || warn "$BACKUP_DIR cannot restrict file modes — the archive is still encrypted"
 # Only a complete, encrypted archive gets the real name.
 mv -f "$OUT_PARTIAL" "$OUT"
 

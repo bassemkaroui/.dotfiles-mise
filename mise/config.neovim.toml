@@ -1,9 +1,10 @@
 # Profile: neovim — editor + build deps + personal config (old conf.d/neovim.toml
 # + the nvim stow package, which was a git submodule).
-# fd/ripgrep moved to core. A [bootstrap.repos] entry records only `origin`, so
-# the `upstream` remote (nvim-lua/kickstart.nvim) is added by setup:repo-remotes.
+# fd/ripgrep moved to core.
 [tools]
-neovim = "stable"
+# "latest", not "stable": that one is a tag upstream moves, so the checksum in the
+# lockfile would stop matching at the next release.
+neovim = "latest"
 # Prebuilt CLI (aqua:tree-sitter/tree-sitter) — same versions as the release
 # binaries. The old cargo:tree-sitter-cli source build fails without libclang
 # (rquickjs-sys → bindgen); the prebuilt needs no toolchain.
@@ -16,7 +17,12 @@ neovim = "stable"
 tree-sitter = "latest"
 
 [bootstrap.repos]
-"~/.config/nvim" = { url = "https://github.com/bassemkaroui/kickstart.nvim.git", ref = "custom_config", optional = true }
+# `config` adds the `upstream` remote, which this fork merges from. mise sets it
+# when it clones; it leaves an existing clone's own git config alone.
+"~/.config/nvim" = { url = "https://github.com/bassemkaroui/kickstart.nvim.git", ref = "custom_config", optional = true, config = [
+    "remote.upstream.url=https://github.com/nvim-lua/kickstart.nvim.git",
+    "remote.upstream.fetch=+refs/heads/*:refs/remotes/upstream/*",
+] }
 
 # `mise doctor project` — see the health-checks section of config.toml.
 # The glibc floor above fails at parser-build time, deep inside nvim; this

@@ -8,8 +8,8 @@ name: Repo freshness
 #
 # What it watches (scripts/check-repos.py):
 #   - a URL that no longer resolves — renamed, deleted or made private. A
-#     failing clone aborts the ENTIRE bootstrap at step 2, so this
-#     breaks every fresh install, silently, until someone tries one.
+#     failing clone is skipped (`optional`) or stops the bootstrap, so a fresh
+#     install is incomplete, silently, until someone looks.
 #   - a `ref` that is no longer a branch or tag on the remote — same blast
 #     radius, and invisible on machines that already cloned it.
 
@@ -28,7 +28,9 @@ jobs:
     name: declared repos still resolve
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Check every [bootstrap.repos] url
         id: check

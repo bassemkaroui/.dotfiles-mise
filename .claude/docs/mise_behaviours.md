@@ -5,15 +5,9 @@ what the documentation implies, and a few contradict what an earlier version of 
 claimed. **Re-verify on a mise version bump.** `sandbox/mkhome.sh` gives you a throwaway `$HOME`
 to do it in.
 
-Baseline: mise 2026.7.7 through 2026.7.13, re-verified against **2026.8.16** on 2026-09-01
-(entries 8, 11, 18 and 25 changed; 32-36 are new). 37 was found on 2026.9.14. Re-verified against
-**2026.9.15** on 2026-09-27: 5, 8, 11, 12, 27, 36 and 37 changed; 38-44 are new; 45-47 (the compose
-and secrets resources, and per-profile values, measured for the `nextcloud` profile) were added on
-2026-09-28; 49 (LuaTeX's font cache, for the Docker-based `latex` profile) on 2026-10-07; 50
-(`activate_shims`, found from a shell-startup error) on 2026-10-09. Against
-**2026.12.22** on 2026-12-31, entries 6, 7, 11, 13, 14, 18, 21-23, 34, 38-40, 42, 44, 47 and 48 were
-re-tested, and 51-53 added; the others were not. The repo now requires 2026.12.22 (`install.sh`
-refuses older).
+Most entries were measured between 2026.7.7 and 2026.9.15 and say so where it matters. On
+**2026.12.22**, the version this repo requires, these were re-tested: 1, 6, 7, 11, 13, 14, 17, 18,
+21-23, 34, 38-40, 42, 44, 47, 48; 51-56 are new.
 
 The general lesson, which has been paid for repeatedly: **`mise <cmd> --help` on the installed
 binary beats the vendored docs**, and a sandbox result beats an argument.
@@ -22,15 +16,14 @@ binary beats the vendored docs**, and a sandbox result beats an argument.
 
 ## Config resolution and precedence
 
-### 1. Same-key precedence across sibling global configs is inconsistent — treat it as undefined
+### 1. Same-key precedence is defined, lowest to highest
 
-Two independent tests disagreed with each other *and* with the documented hierarchy: in one,
-`config.toml` beat `config.laptop.toml`; in another, `config.desktop.toml` beat `config.toml`,
-and with two active profile files the last-listed one won silently.
+`conf.d/*` < `config.toml` < `config.<env>.toml` (a later profile in `env` wins) < `config.local.toml`
+< `config.<env>.local.toml`. Measured on 2026.12.22 for `[env]`, tasks, dotfiles and repos. In July
+2026 two tests had disagreed with each other, which is where the one-key-one-file rule came from.
 
-**Consequence — the repo's central design rule:** no `[dotfiles]` target, repo path, tool, var
-or task may be declared in two loadable files. This is enforced by `scripts/lint-config.py`,
-not by convention, because convention cannot survive a profile file someone adds later.
+**The rule stays for committed files:** no `[dotfiles]` target, repo path, tool, var or task is
+declared in two of them (`scripts/lint-config.py`). The machine-local override files may.
 
 ### 2. `MISE_GLOBAL_CONFIG_FILE` restricts rather than relocates
 
@@ -38,9 +31,7 @@ While it is set on a **fresh** machine, mise loads *only* that file: `config.<pr
 `conf.d/*.toml` and `config.local.toml` are all invisible. A first run done entirely under the
 variable would install core only and silently ignore every selected profile.
 
-Hence `install.sh`'s two-pass design: pass one is `mise bootstrap --only dotfiles` with the
-variable set (just enough to create the config links), then it unsets and runs the real
-bootstrap.
+So `install.sh` does not use it: it links the config into `~/.config/mise` before the first mise call.
 
 Once `~/.config/mise/config*.toml` exist as links, the profile files *do* load even with the
 variable set — they are then found as siblings of the real global config path. So diagnostics
@@ -93,19 +84,16 @@ undiscoverable, if repo-directory inertness ever matters.
 
 ## `[dotfiles]`
 
-### 6. A missing source fails in two opposite ways, both bad
+### 6. One missing source aborts the whole apply
 
 - **Explicit `source` that doesn't exist → the entire apply aborts.** `mise ERROR files: sources
   do not exist`, and *nothing* deploys — not the other thirty entries, not `.zshrc`. One bad
   entry takes the whole machine down.
-- **No source** (mirrored `dotfiles.root` path) and the file is missing → **silently ignored**.
-  It never deploys, never appears in `mise bootstrap dotfiles status`, and `--missing` still exits
-  0. A typo'd target is invisible forever with every check green.
+- **No source** (mirrored `dotfiles.root` path) and the file is missing → on 2026.12.22 the same
+  abort, rc 1. Older releases ignored such an entry silently.
 
-**Consequences:** no entry may point at something an earlier bootstrap step creates — the
-first-run pass applies dotfiles *before* cloning repos, so an entry into a clone bricks a fresh
-install. Those links are made by `setup:repo-links`, where a missing clone is only a warning.
-And `lint-config.py` stats every source, because mise won't tell you.
+**Consequences:** no entry may point into a clone, which can be missing (`optional`, offline). Those links are made by `setup:repo-links`, where a missing clone is only a warning.
+And `lint-config.py` stats every source, so this fails before a push.
 
 ### 7. `mode = "template"` destroys a pre-existing real file, silently
 
@@ -132,7 +120,8 @@ cannot help once the entry is gone. Removing a `[dotfiles]` entry, or renaming a
 exists, and `mise config ls`, `mise bootstrap dotfiles status` and `mise doctor` all decline to
 mention it while the profile silently stops applying. The order that works is **unapply first, then
 delete the entry**; the `cleanup` task is the reaper for everything already orphaned, and only
-removes links that are both dangling and pointing into this repo.
+removes links that are both dangling and pointing into this repo or the companion. A dotfile group
+(entry 54) does not have this gap.
 
 Note what `cleanup` does **not** do: deselecting a profile leaves its already-deployed files
 alone, because the source still exists. Since 2026.9.13 mise covers that case —
@@ -157,7 +146,7 @@ genuinely machine-local while still loading.
 
 mise's own conflict error recommends it. On the self-management entries it overwrites the
 committed `mise/config*.toml` with self-referential symlink loops and silently drops the global
-config. Resolve conflicts by moving the offending file aside — which is what `install.sh` does.
+config (measured in July 2026; not repeated since). Resolve conflicts by moving the offending file aside — which is what `install.sh` does.
 
 ### 11. `source` is not templated — in `[dotfiles]` (until 2026.12) **or** `[bootstrap.files]`
 
@@ -179,7 +168,7 @@ all, in the resolved source path. Again on 2026.9.14 inside a `conf.d` *folder* 
 `[bootstrap.files].source` behaves the same way and **fails harder**. Verified through a config
 reached by symlink: mise resolved the source against the *link's* directory, and `mise bootstrap
 files status` died with `failed to read source …`, printing nothing at all — not a per-entry
-warning. That is bootstrap step 3, so it takes dotfiles, tools and the whole tail with it. Use
+warning. That is before dotfiles, so it takes dotfiles, tools and the whole tail with it. Use
 inline `content` for privileged files and the question never arises; `scripts/lint-config.py`
 rejects a relative source in either namespace.
 
@@ -196,12 +185,11 @@ warning.
 
 ## Profiles and templates
 
-### 13. `$MISE_ENV` reaches tasks but **not** hooks
+### 13. `$MISE_ENV` reaches tasks and hooks
 
-`MISE_ENV=gnome,laptop` is observable inside a file task, so task-level profile gating works.
-Inside `[bootstrap.hooks]` it is unset, and hook `run` strings are not template-rendered.
-On 2026.12.22 `$MISE_ENV` IS set in a `pre-dotfiles` hook of a full bootstrap (other phases not
-measured). **Everything in a hook must still be unconditional**; anything profile-dependent belongs in a task.
+A file task sees `MISE_ENV=gnome,laptop`, which is what `require_profile` reads. On 2026.12.22
+`[bootstrap.hooks]` commands see it too, and are template-rendered; on 2026.9.15 neither was true.
+Profile-dependent work still belongs in a task, which can be run again by hand.
 
 ### 14. `mise_env` is *undefined*, not empty, when no profiles are selected
 
@@ -227,8 +215,8 @@ c, rc=3.
 
 This is the single most design-shaping fact in the repo. An optional install that can't reach
 the network would otherwise cost the machine its completions, git signing and login-shell
-fallback. Hence: essential steps first, optional last, and `lib/profile.sh`'s `skip` (warn +
-exit 0) for everything environmental.
+fallback. Hence: essential steps first, and the rest through `setup:optional`, which runs each task in
+its own `mise run` and reports the failures at the end.
 
 A stale `#MISE depends=[...]` naming a task that no longer exists fails the same way
 (`ERROR task not found`, rc=1).
@@ -250,14 +238,12 @@ of mise.** Allocate a pty before concluding anything about interactivity.
 
 ### 17. `[bootstrap.hooks.final]` offers no failure isolation
 
-It runs after `[tasks.bootstrap]`; it inherits the terminal exactly like a task; `$MISE_ENV` is
-unset inside it, so it cannot be profile-gated; and a hook that exits non-zero aborts the
+It runs after `[tasks.bootstrap]`; it inherits the terminal exactly like a task; and a hook that exits non-zero aborts the
 remaining hooks and fails the bootstrap. Hooks also only run on `mise bootstrap`, never on
 `mise run bootstrap`, and run in the caller's environment without `[tools]` on `PATH` (hence
 `mise exec --` for anything that needs a tool).
 
-Moving the optional installs there would lose profile gating and `mise run bootstrap`
-re-runnability while gaining nothing.
+Isolation comes from `setup:optional` instead, which also works under `mise run bootstrap`.
 
 ### 18. `[bootstrap.user]` is a trap — this repo declares none
 
@@ -268,13 +254,12 @@ unattended run — and the `user` step runs *before* the task step, so its failu
 to rescue exactly this case was therefore unreachable in the case it was written for.
 
 `setup:login-shell-fallback` owns the login shell instead: sudo chsh → sudo usermod →
-interactive chsh → `exec zsh` in `~/.bash_profile`, each rung tried only where it can work.
-Upstream offers no tolerate-failure knob.
+interactive chsh → `exec zsh` in `~/.bash_profile`, each rung tried only where it can work. The lint
+rejects a `[bootstrap.user]` section.
 
 2026.8.x adds a second way to express it: `[bootstrap.users.<name>].shell`, applied with
 `usermod` inside mise's elevated helper rather than `chsh`, so it never PAM-prompts. This repo
-still does not use it, for two reasons. The name cannot be templated (see 32), so only the
-private companion repo could hold it; and the accounts step is bootstrap step **0**, which is
+still does not use it. The accounts step is the first one, which is
 both before `apt:zsh` installs the shell it would point at and early enough that a failure to
 elevate costs the entire run (see 32). NSS-managed accounts need the fallback task regardless —
 they are not in `/etc/passwd`, so no `usermod` route can reach them.
@@ -297,7 +282,7 @@ ignored. Shared helpers therefore ship **mode 644** and are `source`d (or invoke
 
 ### 21. mise batches all apt packages into one `apt-get install`
 
-So a single unresolvable package name fails the **whole** packages step — which is step 2, before
+So a single unresolvable package name fails the **whole** packages step, before
 dotfiles, tools and the entire imperative tail. Verified in a sandbox: with one bogus entry
 added, `zsh git curl build-essential …` were in the same failing command and `[tasks.bootstrap]`
 never ran.
@@ -315,7 +300,7 @@ does not match configured url` is rc 1 even with `optional` **and** `--skip-dirt
 from the process environment; an unset variable only warns. Without `optional`:
 
 A clone that fails — no credentials, private repo, typo'd URL — exits the bootstrap non-zero at
-step 3, so `[dotfiles]`, the tools and the whole tail never run. And `url = "{{ env.SOMETHING }}"`
+its repos step, so `[dotfiles]`, the tools and the whole tail never run. And `url = "{{ env.SOMETHING }}"`
 is taken literally.
 
 Anything whose availability is uncertain (a private companion repo) must be cloned by a **task**,
@@ -324,7 +309,7 @@ which can decline. Public, always-reachable repos are fine as entries.
 ### 23. Any untracked, non-gitignored file in any clone aborts the whole bootstrap
 
 `mise ERROR repos: ~/x has local changes; commit, stash, or clean them before bootstrap`, rc=1,
-at step 2. One file in one clone is enough.
+at the repos step. One file in one clone is enough.
 
 **Gitignored files are fine** — which makes `printf '<name>\n' >> <clone>/.git/info/exclude` the
 cheapest fix for generated content, and the one to recommend: local to the clone, no upstream
@@ -394,9 +379,9 @@ Verified on a real machine, no container: cloning oh-my-zsh with `/usr/bin/git` 
 output`. The same git with `http.version=HTTP/1.1` clones 26 MB cleanly, and the OpenSSL-linked
 `conda:git` clones cleanly over HTTP/2.
 
-Why it is a bug and not trivia: `[bootstrap.repos]` clones at step 2 with whatever git is on
-`PATH` — on a fresh machine, apt's — while `conda:git` is a `[tools]` entry installed at step 9.
-Combined with 22, a fresh install died at step 2 with nothing deployed. `install.sh` detects the
+Why it is a bug and not trivia: `[bootstrap.repos]` clones with whatever git is on
+`PATH` — on a fresh machine, apt's — while `conda:git` is a `[tools]` entry installed much later.
+Combined with 22, a fresh install died at the repos step with nothing deployed. `install.sh` detects the
 linkage (`ldd $(git --exec-path)/git-remote-https`) and exports `GIT_CONFIG_COUNT=1
 GIT_CONFIG_KEY_0=http.version GIT_CONFIG_VALUE_0=HTTP/1.1` — an env override, because
 `~/.gitconfig` at that moment is neither deployed nor safe to create.
@@ -472,8 +457,8 @@ Measured in a throwaway `$HOME`, no TTY, sudo requiring a password:
 
 | declaration | fails at | cost |
 | --- | --- | --- |
-| `[bootstrap.files]` needing a write | step 3 | dotfiles, tools, tail — none of them ran |
-| `[bootstrap.groups.<new>]` | step 0 | everything, earlier still |
+| `[bootstrap.files]` needing a write | the files step | dotfiles, tools, tail — none of them ran |
+| `[bootstrap.groups.<new>]` | the accounts step | everything, earlier still |
 
 With a TTY it is unremarkable: mise logs the exact command, `sudo` prompts once for the whole
 batched plan, and it applies. That is the normal path on a personal machine, which is why
@@ -484,9 +469,8 @@ Two consequences worth internalising: a privileged declaration converts a *parti
 *total* one (the imperative equivalent, `sudo_ok` + `skip`, costs only its own step), and nothing
 in core `config.toml` should ever need root — keep that exposure inside a profile.
 
-Also verified: `[bootstrap.users.<name>]` names are **not templated** — `[bootstrap.users."{{
-env.USER }}"]` is rejected outright with `invalid bootstrap user name`. Anything user-specific
-therefore belongs in the private companion repo, not here. Supplementary `groups` are additive by
+`[bootstrap.users.<name>]` names are not templated (2026.8.16): `{{ env.USER }}` is rejected as an
+invalid user name, so user-specific entries belong in the companion repo. Supplementary `groups` are additive by
 default (`exclusive_groups = false`), so declaring one does not strip `sudo` or `adm`.
 
 ### 33. `raw = true` now takes an exclusive per-command lock
@@ -529,7 +513,7 @@ A bad `manifest` value is the same silent class as a bad `mode` (behaviour #6): 
 apply at exit 0 saying "no dotfiles configured", and the target is never created.
 `scripts/lint-config.py` (`check_manifests`) rejects both, and CI asserts the filter still filters.
 
-### 35. One `brew-cask` entry makes even the read-only commands network-dependent
+### 35. One `brew-cask` entry makes even the read-only commands network-dependent (2026.8.16, not repeated)
 
 Tested with `"brew-cask:font-fira-code-nerd-font" = "latest"` in a throwaway `$HOME`. The cask is
 real and Linux font casks do install into `~/.local/share/fonts` — but the entry is resolved
@@ -546,7 +530,7 @@ A single unresolvable token is fatal to the whole plan, not just its own entry
 useless offline and would make CI's `plan --detailed-exitcode` gate report "a resource is unknown"
 whenever the network hiccups. Fonts therefore stay in `setup:fonts`, which runs last, is gated on
 the `graphical` profile, and `skip`s on a failed download. See also behaviour #32: `brew` creates
-`/home/linuxbrew/.linuxbrew` with sudo, and packages are step 2 — before dotfiles and tools.
+`/home/linuxbrew/.linuxbrew` with sudo, and packages come before dotfiles and tools.
 
 ### 36. `mise dotfiles` was deprecated in favour of `mise bootstrap dotfiles` — then restored
 
@@ -653,10 +637,8 @@ created. Measured on 2026.9.14/9.15:
 
 `mise doctor project` runs `[doctor.checks.<name>]` declared in `~/.config/mise/config*.toml`
 from **any** cwd, with installed tools on `PATH` (`tree-sitter --version` passes), and exits 1
-when one fails. Plain `mise doctor` does not run them. The default timeout is 10s and it is
-real: a probe wrapping `mise run cleanup --dry-run` took 67s of CPU on this machine (the task
-walks `~/.local/share`) and was reported `ERROR ... timed out after 60s` — which is why there is
-no stale-links check. `depends = [...]` (2026.12.21) reports a check as `BLOCKED` instead of running
+when one fails. Plain `mise doctor` does not run them. The default timeout is 10s; a
+slower probe is reported as `ERROR ... timed out`. `depends = [...]` (2026.12.21) reports a check as `BLOCKED` instead of running
 it when one it depends on fails, and `skip_if` reports `SKIP` (both measured). Checks are singletons like everything else (`doctor.checks` is a lint
 namespace).
 
@@ -715,7 +697,7 @@ silently remove a hand-installed `docker.io`. Vendor apps stay tasks (`lib/apt_r
 the repo still fails the packages step with rc 1, distro packages and dotfiles not reached (measured
 in `ubuntu:24.04`). Same conclusion.
 
-### 45. `[bootstrap.compose]` fails closed when Docker is missing — at step 7, before dotfiles
+### 45. `[bootstrap.compose]` fails closed when Docker is missing, before dotfiles
 
 Measured on 2026.9.14 and again on 2026.9.15, in `/tmp` sandboxes with a PATH that has no
 `docker`, one compose project and one `[dotfiles]` entry as a marker:
@@ -726,8 +708,8 @@ Measured on 2026.9.14 and again on 2026.9.15, in `/tmp` sandboxes with a PATH th
 | `bootstrap --yes --only compose,dotfiles` | `refusing unsafe change to bootstrap compose project 'nc'`, rc 1, marker **not** deployed |
 | `bootstrap --yes --skip tools,task` | same error, rc 1, marker **not** deployed |
 
-Compose projects converge at step 7 of 18; `[dotfiles]` is step 9, tools 15 and `[tasks.bootstrap]`
-17. This repo installs Docker at step 17 (`install:docker`, and entry 44 keeps it there), so a
+Compose projects converge before `[dotfiles]`, tools and `[tasks.bootstrap]`.
+This repo installs Docker in that last one (`install:docker`, and entry 44 keeps it there), so a
 compose project in any profile would kill the **first bootstrap of every fresh machine** with that
 profile, before the task that would install Docker. `depends_on` only names bootstrap resources
 (`package:…`, `service:…`), not tasks. The `unknown` state also makes CI's `plan` step exit 1 on any
@@ -789,7 +771,7 @@ Compose. Any other consumer of a conditional `[env]` has to treat empty as absen
 
 ### 48. One source, several targets: explicit absolute sources back into this repo work (2026.9.15)
 
-Measured for the `claude2` profile in a two-pass sandbox and then on a real machine: eight
+Measured for the `claude2` profile in a sandbox and then on a real machine: eight
 `~/.claude-2/*` entries with `source = "~/.dotfiles-mise/home/.claude/..."` (they have since moved to
 the companion), five `symlink` and
 three `symlink-each` with `manifest = "git"`, deploy alongside core's sourceless `~/.claude/*`
@@ -800,8 +782,7 @@ know:
 - **A new profile file took two applies to land** — one on 2026.12.22 (measured). On 9.15 the self-management glob
   (`~/.config/mise/config*.toml`) is expanded when the config loads, so the first apply after
   adding `config.<p>.toml` only links the file into `~/.config/mise/`; the profile's own entries
-  deploy on the next one. In `--two-pass` sandbox mode the first pass never sees a profile at all,
-  so its entries show as `missing` in the status that follows — that is the harness, not a bug.
+  deploy on the next one. `link_mise_config` avoids it by linking first.
 - `lint-config.py` accepts the sources because they start with `~/.dotfiles-mise/` and resolve
   inside the checkout; any other absolute path outside the repo is an `OUT-OF-REPO SOURCE` error.
 
@@ -850,3 +831,33 @@ landed in the linked repo file; with any `~/.gitconfig` present it landed there.
 
 An untracked source directory applies with rc 0 and `created 0 symlink(s)`. `git add -N` is enough;
 no commit is needed. A dangling `config.<p>.toml` link of a *selected* profile is ignored, rc 0.
+
+### 54. Dotfile groups remember what they deployed
+
+`[dotfile_groups.<name>]` with `root`, `exclude = ["/*"]` and `.entries` behaves like `[dotfiles]`, plus
+a record. Measured on 2026.12.22: moving existing entries into a group changes nothing on disk; after
+the group is gone `dotfiles status` lists its links as `orphaned`; a plain apply leaves them;
+`dotfiles apply --prune` removes them; `bootstrap unapply <profile>` works as before. Without the
+`exclude`, a group links everything under its root. The root itself is listed as a `symlink-each`
+entry for `~`, which anything reading `status --json` has to skip.
+
+### 55. Lockfiles for the global config
+
+- `mise lock --global` writes one `mise.<profile>.lock` per config file and `locks/` for `npm:` and
+  `pipx:` dependencies, only for selected profiles. It writes through a linked lockfile, but refuses
+  a linked `locks/`, so `update:tools` works on copies.
+- An install honours the lock for `latest`; `--bump` and `mise upgrade` move it.
+- **A `conf.d` file's tools go into the main `mise.lock`**, which this repo publishes. The local
+  override files get their own `mise.local.lock`. The lint therefore rejects `[tools]` in `conf.d`.
+- **It also locks what global tasks ask for** (`#MISE tools=`), including tasks in `~/.mise-tasks`,
+  and running such a task adds its tool to `mise.lock`. `update:tools` hides `$HOME` for that reason.
+- A moving tag must not be locked: `neovim = "stable"` would fail its checksum at the next release.
+- **`mise exec -- <anything>` inside this repo installs every locked tool that is missing**, on the real
+  machine (it happened, 2026-12-31): the repo's config is a project config there, and `exec` installs what
+  the lock names. Call a tool directly, or set `MISE_EXEC_AUTO_INSTALL=false`.
+- `mise lock --global --check` works offline, so it is part of `repo:lint`.
+
+### 56. `min_version` stops an older mise, but not its updater
+
+With an unmet `min_version`, `mise ls` exits 1 and names `mise self-update`, which still runs, as do
+`mise --version` and `mise activate`. It replaced the `mise-version` doctor check.

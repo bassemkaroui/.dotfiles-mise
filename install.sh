@@ -5,14 +5,14 @@
 #   git clone https://github.com/bassemkaroui/.dotfiles-mise.git ~/.dotfiles-mise
 #   ~/.dotfiles-mise/install.sh
 #
-# Also the supported upgrade path for machines running an older layout — it
-# converts ~/.config/mise, fixes up trust, and backs up conflicting files, none
-# of which a bare `mise bootstrap` would do.
+# Re-run it after pulling: it links new profile files before mise starts and
+# backs up conflicting files, neither of which a bare `mise bootstrap` does.
 #
 # Env:
 #   DOTFILES_PROFILES=graphical,ai,dev   seed ~/.config/mise/miserc.toml non-interactively
+#                                        (ignored once that file exists)
 #   DOTFILES_NONINTERACTIVE=1            never prompt; safe defaults
-#   MISE_GITHUB_TOKEN / GITHUB_TOKEN / GH_TOKEN   optional GitHub token (see step 2)
+#   MISE_GITHUB_TOKEN / GITHUB_TOKEN / GH_TOKEN   optional GitHub token
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -40,20 +40,25 @@ die() {
     || die "This repo must live at ~/.dotfiles-mise (found: $REPO).
       The [dotfiles] entries in mise/config.toml hardcode that path.
       Move the clone, or edit those entries and dotfiles.root to match."
+REPO="$HOME/.dotfiles-mise" # the spelling mise writes in its own links
 CONF="${XDG_CONFIG_HOME:-$HOME/.config}/mise"
 [[ "$CONF" == "$HOME/.config/mise" ]] \
     || die "XDG_CONFIG_HOME points mise config at $CONF, but mise/config.toml
       targets ~/.config/mise literally. Unset XDG_CONFIG_HOME or edit those entries."
 
+for cmd in curl git python3; do
+    command -v "$cmd" &>/dev/null || die "$cmd is required: sudo apt-get install -y curl git python3"
+done
+
 # ── 1. mise itself ────────────────────────────────────────────────────────────
 # An EXISTING mise is kept as it is, so check it is new enough. An older one does
 # not reject what it does not know, it silently drops it or aborts mid-run:
-# `optional` repos (12.4), `--skip-dirty`, which step 7 passes, doctor `depends`
+# `optional` repos (12.4), `--skip-dirty`, which the last step passes, doctor `depends`
 # (12.21), and `permissions` entries (9.13), without which ~/.ssh and ~/.gnupg
 # modes go unmanaged. 12.22 is the release all of it was measured on. Not
 # upgraded for you: replacing the binary is the user's call (and impossible for
 # a package-manager install).
-# Keep in step with the `mise-version` check in mise/config.toml.
+# Equal to min_version in mise/config.toml; the lint checks that.
 MISE_MIN_VERSION="2026.12.22"
 mise_too_old() {
     mise_version="$(mise --version 2>/dev/null | cut -d' ' -f1)"
@@ -83,25 +88,22 @@ if mise_too_old; then
 fi
 
 # ── 1b. Work around libcurl-gnutls + HTTP/2 before any cloning ────────────────
-# `[bootstrap.repos]` clones at bootstrap step 2, using whatever git is on PATH
+# `[bootstrap.repos]` clones early in the run, using whatever git is on PATH
 # — on a fresh machine that is apt's git, which Debian/Ubuntu link against
 # libcurl-gnutls. That combination drops large packs mid-transfer on some
 # networks: `RPC failed; curl 56 GnuTLS recv error (-24)`, `early EOF`,
 # `fetch-pack: invalid index-pack output`. A failing clone aborts the ENTIRE
-# bootstrap, so a fresh install dies at step 2 with nothing deployed.
+# bootstrap, so a fresh install dies there with nothing deployed.
 #
 # Measured on the author's network (2026-07-21), cloning oh-my-zsh:
 #   /usr/bin/git (libcurl-gnutls), HTTP/2 default → fails
 #   /usr/bin/git (libcurl-gnutls), http.version=HTTP/1.1 → 26 MB, clean
 #   conda git (OpenSSL libcurl), HTTP/2 default → 26 MB, clean
 # which is the same libcurl-gnutls trouble that made `conda:git` a core tool in
-# the first place — except that tool is installed at step 9, seven steps too
-# late to help the clones.
+# the first place — except that tools are installed after the clones.
 #
 # GIT_CONFIG_COUNT rather than a config file: mise runs git as a child process,
-# so the environment reaches it, and nothing has to be written into ~/.gitconfig
-# — which at this point is neither deployed nor safe to create (it is a managed
-# symlink target, and a real file there would collide with its [dotfiles] entry).
+# so the environment reaches it, and nothing has to be written into ~/.gitconfig.
 if git_https_helper="$(git --exec-path 2>/dev/null)/git-remote-https" \
     && ldd "$git_https_helper" 2>/dev/null | grep -q 'libcurl-gnutls'; then
     export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.version GIT_CONFIG_VALUE_0=HTTP/1.1
@@ -146,517 +148,82 @@ else
     info "No GitHub token — not needed: mise resolves GitHub releases through mise-versions"
 fi
 
-# ── 3. Prepare ~/.config/mise as a REAL directory ─────────────────────────────
-# mise's own config is self-managed: mise/config.toml declares [dotfiles]
-# entries that link config*.toml and tasks/ into ~/.config/mise. That directory
-# must stay real so machine-local state (miserc.toml, conf.d/ drop-ins) lives
-# outside the repo. Two legacy shapes need converting first.
+# ── 3. ~/.config/mise: a real directory holding links to this repo's config ───
+# mise/config.toml declares [dotfiles] entries that make these same links, but
+# mise reads its config set once, at startup. Linking first means the bootstrap
+# below sees every profile from its first step (packages and repos come before
+# dotfiles). The directory itself stays real, so that machine-local state
+# (miserc.toml, conf.d/) lives outside the repo.
+# shellcheck source=mise/tasks/lib/deploy.sh
+source "$REPO/mise/tasks/lib/deploy.sh"
+
 mkdir -p "$(dirname "$CONF")"
-
-# Rescue machine-local files that older layouts kept (gitignored) inside the
-# repo. Runs before anything is removed, so an interrupted conversion never
-# strands them — and it accepts any clone, not just the one we're installing.
-rescue_machine_local() {
-    local src="$1" f
-    [[ -d "$src" ]] || return 0
-    mkdir -p "$CONF"
-    shopt -s nullglob
-    for f in "$src/miserc.toml" "$src"/config*.local.toml; do
-        [[ -f "$f" && ! -e "$CONF/$(basename "$f")" ]] || continue
-        mv "$f" "$CONF/" && ok "Rescued machine-local $(basename "$f") out of $src"
-    done
-    if [[ -d "$src/conf.d" ]]; then
-        mkdir -p "$CONF/conf.d"
-        for f in "$src"/conf.d/*; do
-            [[ -f "$f" && ! -e "$CONF/conf.d/$(basename "$f")" ]] || continue
-            mv "$f" "$CONF/conf.d/" && ok "Rescued machine-local conf.d/$(basename "$f") out of $src"
-        done
-        rmdir "$src/conf.d" 2>/dev/null \
-            || warn "$src/conf.d still has files — left in place, move them to $CONF/conf.d/ by hand"
-    fi
-    shopt -u nullglob
-}
-
-# Is $1 the mise/ directory of a clone of THIS repo (not necessarily $REPO)?
-#
-# "config.toml + tasks/" alone is NOT enough: the OLD repo's stow package
-# (~/.dotfiles/mise/tag-default/.config/mise) has exactly that shape, plus the
-# conf.d/*.toml files it tracks in git. Treating it as a legacy layout would
-# delete its ~/.config/mise deployment and *move its tracked conf.d files out of
-# its working tree* — mutating the rollback path before the old-repo guard
-# further down ever gets a chance to run. The sibling install.sh + home/ are
-# what actually identify this repo.
-is_this_repo_mise_dir() {
-    [[ -f "$1/config.toml" && -d "$1/tasks" && -f "$1/../install.sh" && -d "$1/../home" ]]
-}
-
-OLD_REPO="${DOTFILES_OLD_REPO:-$HOME/.dotfiles}"
-# The private companion repo is deployed by the SAME stow run and is just as
-# much part of the rollback path: ~/.gitconfig, ~/.ssh/config, ~/.p10k.zsh and
-# ~/.local/share/gnome-extensions are symlinks into it on a machine that hasn't
-# cut over. Now that this repo declares ~/.gitconfig and friends, applying
-# without this check would rewrite files inside it.
-OLD_CUSTOM_REPO="${DOTFILES_OLD_CUSTOM_REPO:-$HOME/.dotfiles-custom}"
-
-LEGACY_SRC=""
 if [[ -L "$CONF" ]]; then
-    LINK_TARGET="$(readlink -f "$CONF" || true)"
-    # Bail out before touching anything if ~/.config/mise is the OLD repo's
-    # stow deployment. The full guard below needs mise to enumerate targets;
-    # this one case has to be caught earlier, because step 3 mutates the
-    # filesystem before that guard runs.
-    if [[ -d "$OLD_REPO" && -n "$LINK_TARGET" && "$LINK_TARGET" == "$(readlink -f "$OLD_REPO")"/* ]]; then
-        # shellcheck disable=SC2088  # tilde is literal display text, not a path to expand
-        die "~/.config/mise is still the OLD repo's stow deployment ($LINK_TARGET).
-      Unstow it first (MIGRATION.md step 3), then re-run this script."
-    fi
-    if [[ -n "$LINK_TARGET" ]] && is_this_repo_mise_dir "$LINK_TARGET"; then
-        info "Converting legacy ~/.config/mise dir symlink into a real directory"
-        # Drop the symlink first: while it stands, $CONF resolves *into* the
-        # clone, so "move out of the repo" would be a no-op onto itself.
-        rm "$CONF"
-        LEGACY_SRC="$LINK_TARGET"
-    else
-        BAK="$CONF.bak.$(date +%Y%m%d%H%M%S)"
-        # shellcheck disable=SC2088  # tilde is literal display text, not a path to expand
-        warn "~/.config/mise is a symlink elsewhere ($LINK_TARGET) — backing up to $BAK"
-        mv "$CONF" "$BAK"
-    fi
+    move_aside "$CONF" "it was a link; this setup needs a real directory" || die "Move $CONF aside by hand"
+    warn "If it held a miserc.toml or conf.d/ of yours, copy them into $CONF"
 fi
-mkdir -p "$CONF"
-[[ -n "$LEGACY_SRC" ]] && rescue_machine_local "$LEGACY_SRC"
-# Also rescue from this repo, covering a run interrupted mid-conversion and
-# clones whose machine-local files were committed to the old layout.
-rescue_machine_local "$REPO/mise"
-
-# A pre-existing real global config would (a) make the first dotfiles apply
-# refuse the conflict and (b) error as untrusted once MISE_GLOBAL_CONFIG_FILE
-# points at the repo. Move aside only the files this repo is about to link —
-# machine-local *.local.toml overrides are never ours to touch.
-shopt -s nullglob
-for f in "$CONF"/config*.toml; do
-    base="$(basename "$f")"
-    [[ -f "$f" && ! -L "$f" ]] || continue
-    [[ "$base" == *.local.toml ]] && continue
-    [[ -e "$REPO/mise/$base" ]] || continue
-    bak="$f.pre-mise.bak"
-    n=1
-    while [[ -e "$bak" ]]; do bak="$f.pre-mise.bak$((n++))"; done
-    warn "Backing up pre-existing $base -> $(basename "$bak")"
-    mv "$f" "$bak"
-done
-shopt -u nullglob
+link_mise_config || die "Could not link this repo's config into $CONF"
+ok "mise config linked into $CONF"
 
 # ── 4. Per-machine profile selection (miserc.toml, machine-local) ─────────────
 MISERC="$CONF/miserc.toml"
+miserc() { python3 "$REPO/scripts/miserc.py" "$@"; }
+
 if [[ -f "$MISERC" ]]; then
-    # shellcheck disable=SC2088  # tilde is literal display text in a message, not a path
-    ok "~/.config/mise/miserc.toml already present: $(grep -E '^env' "$MISERC" || echo '(no env line)')"
+    [[ -z "${DOTFILES_PROFILES:-}" ]] \
+        || warn "\$DOTFILES_PROFILES ignored: $MISERC exists. Change it with: mise run setup:profiles"
+elif [[ -z "${DOTFILES_PROFILES:-}" && "$NONINTERACTIVE" != "1" && -t 1 ]]; then
+    # The same menu that edits the selection later. By path: `mise run` would
+    # work now, but would start loading a config that has no selection yet.
+    info "Choosing profiles (space toggles, s saves, q skips)"
+    MISE_CONFIG_DIR="$CONF" DOTFILES_MISE_REPO="$REPO" PROFILES_NO_CONVERGE=1 \
+        "$REPO/mise/tasks/setup/profiles" || warn "Profile editor exited non-zero — core only"
 else
-    PROFILES="${DOTFILES_PROFILES:-}"
+    PROFILES_WANTED="${DOTFILES_PROFILES:-}" # may be unset: that means core only
     selected=()
-    PROFILES_TASK="$REPO/mise/tasks/setup/profiles"
-
-    if [[ -z "$PROFILES" && "$NONINTERACTIVE" != "1" && -t 0 && -t 1 && -x "$PROFILES_TASK" ]]; then
-        # One menu, not two: hand off to setup:profiles so the picker here and
-        # the editor used for the rest of the machine's life are the same code.
-        # Called by PATH rather than `mise run` because the [dotfiles] entry
-        # that links mise/tasks into ~/.config/mise is only applied at step 7 —
-        # the task itself only needs lib/profile.sh, which is in-repo.
-        #
-        # PROFILES_NO_CONVERGE: the task otherwise offers to run
-        # `mise bootstrap --yes`, and step 7 below does that properly (twice).
-        info "Choosing profiles (space toggles, s saves, q skips)"
-        MISE_CONFIG_DIR="$CONF" DOTFILES_MISE_REPO="$REPO" PROFILES_NO_CONVERGE=1 \
-            "$PROFILES_TASK" || warn "Profile editor exited non-zero — falling back to core only"
-        if [[ -f "$MISERC" ]]; then
-            # shellcheck disable=SC2088  # tilde is literal display text in a message, not a path
-            ok "~/.config/mise/miserc.toml written: $(grep -E '^env' "$MISERC" || echo '(no env line)')"
+    for p in ${PROFILES_WANTED//,/ }; do
+        if [[ " ${KNOWN_PROFILES[*]} " == *" $p "* ]]; then
+            selected+=("$p")
         else
-            # Quit without saving. Seed an empty selection so the file exists
-            # and every later step has something to read.
-            {
-                echo "# Per-machine profile selection — see miserc.example.toml"
-                echo 'env = []'
-            } >"$MISERC"
-            warn "No profiles chosen — wrote env = [] (core only)"
-            warn "Change this any time: mise run setup:profiles"
-        fi
-    else
-        # Non-interactive / DOTFILES_PROFILES override / no TTY: a name list,
-        # kept for automation. Split on commas and/or whitespace, validate
-        # against known. The TUI needs a terminal, so this is also the no-TTY
-        # path — with no list given that means core only, as before.
-        for p in ${PROFILES//,/ }; do
-            if [[ " ${KNOWN_PROFILES[*]} " == *" $p "* ]]; then
-                selected+=("$p")
-            else
-                warn "Unknown profile '$p' — skipping (no config.$p.toml exists; mise would silently ignore it)"
-            fi
-        done
-        {
-            echo "# Per-machine profile selection — see miserc.example.toml"
-            if [[ ${#selected[@]} -gt 0 ]]; then
-                printf 'env = ['
-                for i in "${!selected[@]}"; do
-                    [[ $i -eq 0 ]] || printf ', '
-                    printf '"%s"' "${selected[$i]}"
-                done
-                printf ']\n'
-            else
-                echo 'env = []'
-            fi
-        } >"$MISERC"
-        ok "Wrote ~/.config/mise/miserc.toml (profiles: ${selected[*]:-none})"
-    fi
-fi
-
-# ── 4a. python3 is a hard requirement ─────────────────────────────────────────
-# Not a nicety: three safety nets are written in it — the old-repo guard, the
-# conflict backup (the only thing standing between a template-mode entry and a
-# real ~/.ssh/config) and the collision lint. Skipping them silently on a
-# host without python3 is how a "successful" install eats a file. Every
-# Debian-family system this repo targets ships it.
-command -v python3 &>/dev/null \
-    || die "python3 is required (sudo apt-get install -y python3).
-      install.sh's guards — old-repo detection, conflict backup and the config
-      collision lint — are all written in python3, and running without them can
-      overwrite real files (a template-mode dotfile replaces one silently)."
-
-# ── 4b. Companion repo drop-in (before the lint/guard/backup block) ───────────
-# The private companion repo (CUSTOM.md) owns one config file, which belongs at
-# ~/.config/mise/conf.d/50-custom.toml. setup:custom-hookup also creates that
-# link — but it runs inside [tasks.bootstrap], i.e. bootstrap step 12, which is
-# AFTER everything below: the collision lint, the old-repo guard and the
-# conflict backup would all be blind to the companion's entries on the run that
-# first deploys them. Since ~/.ssh/config is a template-mode entry, and template
-# mode overwrites a pre-existing real file silently, that blindness
-# costs a real file. Link it here when the clone already exists, so the normal
-# step-4 apply deploys it under the protection of all three checks;
-# setup:custom-hookup stays the fallback for a companion cloned later.
-CUSTOM_DIR="${DOTFILES_CUSTOM_MISE_DIR:-$HOME/.dotfiles-custom-mise}"
-CUSTOM_CONF="$CUSTOM_DIR/mise/config.custom.toml"
-if [[ -f "$CUSTOM_CONF" ]]; then
-    mkdir -p "$CONF/conf.d"
-    DROPIN="$CONF/conf.d/50-custom.toml"
-    if [[ -e "$DROPIN" && ! -L "$DROPIN" ]]; then
-        warn "$DROPIN is a real file, not a link — leaving it alone"
-    elif [[ "$(readlink "$DROPIN" 2>/dev/null || true)" == "$CUSTOM_CONF" ]]; then
-        ok "Companion repo already linked into conf.d"
-    else
-        ln -sfn "$CUSTOM_CONF" "$DROPIN"
-        LINKED_DROPIN="$DROPIN"
-        ok "Linked the companion repo: $DROPIN -> $CUSTOM_CONF"
-    fi
-    # Its per-profile files; setup:custom-hookup explains the naming.
-    for f in "$CUSTOM_DIR"/mise/config.*.local.toml; do
-        [[ -f "$f" ]] || continue
-        dst="$CONF/$(basename "$f")"
-        if [[ -e "$dst" && ! -L "$dst" ]]; then
-            warn "$dst is a real file, not a link — leaving it alone"
-        elif [[ "$(readlink "$dst" 2>/dev/null || true)" != "$f" ]]; then
-            ln -sfn "$f" "$dst"
-            ok "Linked the companion repo: $dst -> $f"
+            warn "Unknown profile '$p' — skipping (mise would silently ignore it)"
         fi
     done
-
-    # The backup itself is DEFERRED to backup_companion_targets(), called after
-    # guard_old_repo further down. Doing it here moved files before that guard
-    # had run, so on a machine still carrying the old stow deployment a
-    # companion target that is a real file underneath an old-repo directory
-    # symlink would have been mv'd INSIDE the rollback path — the one thing
-    # this script promises never to do. Linking early is still right (the lint,
-    # the guard and the conflict backup all need to see the companion's
-    # entries); only the mutation waits.
+    miserc set "$MISERC" ${selected[@]+"${selected[@]}"} || die "Could not write $MISERC"
 fi
+# Quitting the menu writes nothing; every later step wants the file.
+[[ -f "$MISERC" ]] || miserc set "$MISERC" || die "Could not write $MISERC"
+active_profiles="$(miserc get "$MISERC")" || die "Fix $MISERC (see above), then re-run"
+active_profiles="${active_profiles//$'\n'/ }"
+ok "Profiles: ${active_profiles:-none (core only)} — change them with: mise run setup:profiles"
 
-# ONLY on the run that creates the link. A template-mode target is a real file
-# once rendered, so an unconditional pass re-archives ~/.ssh/config on every
-# single run — CI's idempotency check caught exactly that (`config.pre-mise.bak1`
-# appearing on run 2). Afterwards, drift is backup_conflicts' job, and it keys
-# on `state: differs`, which a freshly-rendered file does not have. Same
-# reasoning as the task's FIRST_LINK gate.
-#
-# Keyed on the companion's config file rather than on `mise bootstrap dotfiles
-# status`: the status view of a just-created drop-in proved unreliable —
-# observed in repeated sandbox runs of setup:custom-hookup, where status omitted
-# the new entries while the apply moments later honoured them — and the entry it
-# would miss is the template-mode ~/.ssh/config, which overwrites a real file
-# with no error and no backup.
-backup_companion_targets() {
-    [[ -n "${LINKED_DROPIN:-}" ]] || return 0
-    local target expanded bak n old_hit
-    while IFS= read -r target; do
-        [[ -n "$target" ]] || continue
-        expanded="${target/#\~/$HOME}"
-        [[ -e "$expanded" && ! -L "$expanded" ]] || continue
-        # Self-guard, not just the caller's guard_old_repo: that one enumerates
-        # via `mise bootstrap dotfiles status`, which can omit this drop-in's
-        # entries, so it may not have vetted this exact target. mv-ing a file
-        # that resolves into an old repo would move it INTO the rollback path,
-        # and applying would overwrite it there — the one thing this script must
-        # never do.
-        if old_hit="$(target_resolves_into_old_repo "$target")"; then
-            die "Companion target $target resolves into an old stow repo ($old_hit).
-       Unstow the old repo(s) first (MIGRATION.md step 3), then re-run — backing
-       this up would move a file into the rollback path."
-        fi
-        bak="$expanded.pre-mise.bak"
-        n=1
-        while [[ -e "$bak" ]]; do bak="$expanded.pre-mise.bak$((n++))"; done
-        warn "Backing up $target -> $bak (declared by the companion repo)"
-        mv "$expanded" "$bak" || warn "Could not move $expanded aside"
-    done < <(python3 "$REPO/scripts/dotfiles-targets.py" "$CUSTOM_CONF" || true)
-}
+# ── 5. Companion repo, lint, backups ──────────────────────────────────────────
+# If the private companion (CUSTOM.md) is already cloned, link it now so that the
+# lint and the backup below cover its entries too. On a fresh machine
+# setup:custom-hookup clones and links it later, with the same checks.
+link_companion
 
-# ── 5. Validate config before handing over to mise ────────────────────────────
+# rc 2 = the lint could not run (python < 3.11 without tomli). That must not stop
+# an install, but it does mean nothing checked the config.
 run_lint() {
-    # rc 0 = clean, 1 = real problem (fatal), 2 = the linter could not run at
-    # all (no tomllib: Python < 3.11, i.e. Ubuntu 22.04). A missing stdlib
-    # module must not stop a machine from being installed — but it does mean
-    # this install gets no collision checking, so say so loudly.
     local rc=0
     python3 "$REPO/scripts/lint-config.py" "$@" || rc=$?
-    case "$rc" in
-        0) return 0 ;;
-        2)
-            warn "Config lint unavailable on this python — continuing WITHOUT collision checking."
-            warn "(Install python3.11+ or python3-tomli to get it back.)"
-            return 0
-            ;;
-        *) return 1 ;;
-    esac
+    ((rc != 2)) || warn "Config lint unavailable on this python — continuing UNCHECKED (install python3-tomli)"
+    ((rc == 0 || rc == 2))
 }
-
-run_lint || {
-    warn "Config collision lint failed — fix before bootstrapping."
-    exit 1
-}
-# Machine-local drop-ins live outside the repo now; a single broken one
-# aborts every dotfiles apply, so check them too.
+run_lint || die "This repo's config failed its lint — fix it before bootstrapping"
 run_lint --live || {
-    # A drop-in THIS RUN created, that then fails the lint, must not be left
-    # behind: an entry with a missing source aborts every later `mise
-    # dotfiles apply` on the machine, main repo included. Only
-    # unlink what we linked — never a file the user placed by hand.
-    if [[ -n "${LINKED_DROPIN:-}" && -L "$LINKED_DROPIN" ]]; then
-        rm -f "$LINKED_DROPIN"
-        warn "Removed $LINKED_DROPIN again — it is what the lint rejected."
-    fi
-    warn "Machine-local mise config under $CONF failed the lint — fix before bootstrapping."
-    exit 1
-}
-
-# ── 6. Trust + back up conflicting dotfile targets ────────────────────────────
-mise trust "$REPO/mise/config.toml" >/dev/null
-# Machine-local files can end up untrusted depending on how mise resolves the
-# global config, and one untrusted file errors out every later mise call.
-# Trusting the directory is not enough — each file needs it (2026.7.7).
-shopt -s nullglob
-for f in "$CONF"/config*.toml "$CONF"/conf.d/*.toml; do
-    [[ -f "$f" ]] || continue
-    mise trust "$f" >/dev/null 2>&1 || true
-done
-shopt -u nullglob
-# On a first run the repo config isn't linked into ~/.config/mise yet, so mise
-# only sees the [dotfiles] set when pointed at it explicitly — without this the
-# probe below silently finds nothing to back up.
-export MISE_GLOBAL_CONFIG_FILE="$REPO/mise/config.toml"
-# mise refuses to replace existing real files (and --force would replace them
-# WITHOUT backup — on the self-managed config entries it would even overwrite
-# the repo's own files with symlink loops), so move aside any symlink-mode
-# target that exists and differs: the skel ~/.bashrc on a fresh account, or
-# files restored from stow backups during a cutover from the old repo.
-cd "$HOME" # keep any project-local mise.toml in the caller's cwd out of scope
-
-# ── 6b. Refuse to deploy on top of the OLD repo's stow symlinks ───────────────
-# The predecessor repo (~/.dotfiles, GNU Stow) deploys whole DIRECTORIES as
-# symlinks: ~/.config/bat, ~/.config/tmux, ~/.config/yazi and friends point into
-# its working tree. A managed target underneath one of those resolves INTO the
-# old clone, so applying here would either replace an old-repo tracked file with
-# a symlink (mise converges same-content files without --force) or move it aside
-# to .pre-mise.bak — inside the old repo. That repo is the documented rollback
-# path, so corrupting it is the one failure this script must not allow.
-# MIGRATION.md step 3 (unstow first) is the fix; this makes it enforced rather
-# than merely documented.
-#
-# Called TWICE: once here (only config.toml is visible — MISE_GLOBAL_CONFIG_FILE
-# restricts mise to that one file) and again after it is unset, when the
-# profile files' entries — ~/.config/yazi, ~/.config/ghostty/* — finally show
-# up. Checking once would miss exactly those, and a stow *directory* symlink is
-# replaced by mise without a conflict error (a symlink is never data to mise),
-# i.e. silently.
-# The real, symlink-free paths of the old stow repos (each is the documented
-# rollback path for this migration).
-old_repo_reals() {
-    [[ -d "$OLD_REPO" ]] && (cd "$OLD_REPO" && pwd -P)
-    [[ -d "$OLD_CUSTOM_REPO" ]] && (cd "$OLD_CUSTOM_REPO" && pwd -P)
-}
-
-# Does <target> resolve, through its nearest existing ancestor, INTO an old
-# repo? Echoes the resolved old-repo path and returns 0 on a match; returns 1
-# otherwise. Shared by guard_old_repo and backup_companion_targets — the latter
-# needs its OWN check because it reads the companion's targets straight from the
-# TOML (not from `mise bootstrap dotfiles status`, which is unreliable for a
-# just-created drop-in and can hide exactly the template-mode ~/.ssh/config that
-# must never be mv'd into the old repo).
-target_resolves_into_old_repo() {
-    local target="$1" expanded probe resolved r
-    expanded="${target/#\~/$HOME}"
-    # Walk up to the nearest existing ancestor: the symlink is usually a parent
-    # directory, not the target itself (which doesn't exist yet). `! -e && ! -L`
-    # so a BROKEN symlink stops the walk (‑e is false for a dangling link) —
-    # otherwise a stale stow symlink pointing into the old repo is stepped past
-    # and missed.
-    probe="$expanded"
-    while [[ ! -e "$probe" && ! -L "$probe" && "$probe" != "/" && "$probe" != "$HOME" ]]; do
-        probe="$(dirname "$probe")"
+    # Never leave behind a link THIS run made: an entry with a missing source
+    # aborts every later apply on the machine, this repo's entries included.
+    for f in ${LINKED[@]+"${LINKED[@]}"}; do
+        [[ "$(readlink "$f")" == "$CUSTOM_DIR"/* ]] || continue
+        rm -f "$f" && warn "Unlinked $f again"
     done
-    resolved="$(readlink -f "$probe" 2>/dev/null || true)"
-    [[ -n "$resolved" ]] || return 1
-    while IFS= read -r r; do
-        [[ -n "$r" ]] || continue
-        [[ "$resolved" == "$r"/* ]] && {
-            printf '%s' "$resolved"
-            return 0
-        }
-    done < <(old_repo_reals)
-    return 1
+    die "Machine-local mise config under $CONF failed the lint (see above) — fix it before bootstrapping"
 }
 
-guard_old_repo() {
-    [[ -d "$OLD_REPO" || -d "$OLD_CUSTOM_REPO" ]] || return 0
-    local conflicts=() target resolved
-    while IFS= read -r target; do
-        [[ -n "$target" ]] || continue
-        if resolved="$(target_resolves_into_old_repo "$target")"; then
-            conflicts+=("$target -> $resolved")
-        fi
-    done < <(
-        # [dotfiles] targets …
-        { mise bootstrap dotfiles status --json 2>/dev/null || true; } \
-            | python3 -c '
-import json, sys
-raw = sys.stdin.read().strip()
-if not raw:
-    sys.exit(0)
-try:
-    data = json.loads(raw)
-except json.JSONDecodeError:
-    sys.exit(0)
-# Defensive: a non-dict payload or a file entry missing "target" must not throw
-# — an exception here runs inside <(…), so it is swallowed and SILENTLY DISABLES
-# the guard (the sibling repos branch already guards its shape; match it).
-if not isinstance(data, dict):
-    sys.exit(0)
-for f in data.get("files", []):
-    if isinstance(f, dict) and f.get("target"):
-        print(f["target"])
-'
-        # … and [bootstrap.repos] paths, which are cloned/fetched in an EARLIER
-        # bootstrap step than dotfiles. ~/.tmux is a stow symlink into the old
-        # repo's oh-my-tmux submodule on a machine that hasn't unstowed yet, so
-        # a repos apply would run git inside that submodule's working tree.
-        { mise bootstrap repos status --json 2>/dev/null || true; } \
-            | python3 -c '
-import json, sys
-raw = sys.stdin.read().strip()
-if not raw:
-    sys.exit(0)
-try:
-    data = json.loads(raw)
-except json.JSONDecodeError:
-    sys.exit(0)
-if isinstance(data, dict):
-    data = data.get("repos", data.get("items", []))
-for r in data if isinstance(data, list) else []:
-    if isinstance(r, dict):
-        p = r.get("path") or r.get("target") or r.get("dir")
-        if p:
-            print(p)
-'
-    )
+cd "$HOME" # keep a project-local mise.toml in the caller's cwd out of scope
 
-    if ((${#conflicts[@]})); then
-        warn "These paths currently resolve INTO an old stow repo ($(old_repo_reals | paste -sd' ' -)):"
-        for target in "${conflicts[@]}"; do warn "    $target"; done
-        die "Unstow the old repo(s) first (MIGRATION.md step 3), then re-run this script.
-       Applying now would rewrite files inside them — the rollback path.
-       Override with DOTFILES_OLD_REPO / DOTFILES_OLD_CUSTOM_REPO=/nonexistent
-       only if you know better."
-    fi
-}
-
-if [[ -d "$OLD_REPO" || -d "$OLD_CUSTOM_REPO" ]] && ! command -v python3 &>/dev/null; then
-    die "python3 is required to check whether the old repos are still deployed.
-      Without that check this script could rewrite files inside the old repo —
-      the documented rollback path. Install python3 (apt install python3), or
-      unstow the old repo and re-run with DOTFILES_OLD_REPO=/nonexistent."
-fi
-guard_old_repo
-
-# Also runs twice, for the same reason as guard_old_repo: under
-# MISE_GLOBAL_CONFIG_FILE the profile files' entries are invisible, so a
-# pre-existing real ~/.config/yazi would never be backed up and pass 2 would
-# die on the conflict — recommending --force, the one flag that is never safe
-# here.
-backup_conflicts() {
-    command -v python3 &>/dev/null || return 0
-    # `|| true`: a status failure must not kill the script via pipefail — the
-    # backup pass is best-effort, and bootstrap below reports the real problem.
-    # Every mode counts, not just symlink: template mode overwrites a real file
-    # with no error and no backup. The script holds the two exceptions
-    # (permissions-only entries, symlink-each directories).
-    { mise bootstrap dotfiles status --json 2>/dev/null || true; } \
-        | { python3 "$REPO/scripts/dotfiles-targets.py" --from-status || true; } \
-        | while IFS= read -r target; do
-            expanded="${target/#\~/$HOME}"
-            [[ -e "$expanded" && ! -L "$expanded" ]] || continue
-            bak="$expanded.pre-mise.bak"
-            n=1
-            while [[ -e "$bak" ]]; do bak="$expanded.pre-mise.bak$((n++))"; done
-            warn "Backing up conflicting $target -> $bak"
-            # A failing mv must not abort the pass half-done under set -e.
-            mv "$expanded" "$bak" || warn "Could not move $expanded aside — bootstrap may refuse it"
-        done
-}
-
-backup_conflicts
-
-# ── 7. Bootstrap (two passes on a first run) ──────────────────────────────────
-# MISE_GLOBAL_CONFIG_FILE doesn't just relocate config.toml — it suppresses the
-# whole sibling family, so config.<profile>.toml and conf.d/*.toml are NOT
-# loaded while it is set. Pass 1 therefore only creates the config links; pass 2
-# runs without the variable, with the profiles this machine selected actually in
-# effect. (Verified on 2026.7.7 — a single pass would install core only.)
-# install.sh already owns every interactive decision (profiles, gh auth,
-# backups) before it calls bootstrap, so mise's per-step confirmations are pure
-# noise — always answer them for the user.
-YES=(--yes)
-
-if [[ -L "$CONF/config.toml" ]]; then
-    ok "mise config already linked — skipping the link-only pass"
-else
-    info "Linking mise's own config into ~/.config/mise..."
-    mise bootstrap --only dotfiles "${YES[@]}"
-fi
-
-unset MISE_GLOBAL_CONFIG_FILE
-# Re-trust now that the linked files are what mise will resolve.
-mise trust "$CONF/config.toml" >/dev/null 2>&1 || true
-
-# Second look, now that the profile files are loaded: their [dotfiles] entries
-# were invisible above, and pass 2 is what applies them.
-guard_old_repo
-# Back up what the companion is about to overwrite, HERE — after the var is
-# unset (so the drop-in is fully visible) and after guard_old_repo, and right
-# before pass 2 applies it. Pass 1 (--only dotfiles under MISE_GLOBAL_CONFIG_FILE)
-# never applies the companion, so nothing was at risk earlier; pass 2 does, and
-# backup_companion_targets self-guards against the old repo besides.
-backup_companion_targets
-backup_conflicts
-
-# ── 7b. Repo health ───────────────────────────────────────────────────────────
+# ── 6. Repo health ───────────────────────────────────────────────────────────
 # Two states stop `mise bootstrap` at its repos step, before dotfiles, tools and
 # the imperative tail. `dirty` (one untracked, non-ignored file is enough, and
 # generated `_tool` completions land in the plugin clones all the time) is
@@ -665,7 +232,6 @@ backup_conflicts
 # `optional` (measured on 2026.12.22), so diagnose it rather than half-configure
 # the machine.
 guard_repo_health() {
-    command -v python3 &>/dev/null || return 0
     local rows=() row path state
     mapfile -t rows < <(
         { mise bootstrap repos status --json 2>/dev/null || true; } \
@@ -701,22 +267,32 @@ for r in data.get("repos", []):
 }
 guard_repo_health
 
-# ── 7c. (retired) apt list refresh ────────────────────────────────────────────
-# This step used to `sudo apt-get update` whenever an apt entry was missing: on
-# 2026.9.14 mise refreshed the lists only when there were none at all, and a new
-# desktop's stale ones failed the whole packages step (behaviour #37). 2026.9.15
-# simulates the install first and runs `apt-get update` once if that fails —
-# measured in ubuntu:24.04 with the universe lists deleted: 9.14 died `Unable to
-# locate package nala`, 9.15 re-fetched them and installed. The step 1 floor
-# guarantees 9.15, so mise owns this now. One case it lost: mise treats that
-# update's exit 100 as fatal, so stale lists PLUS a broken third-party source
-# (a vendor repo a task added, since re-keyed) abort the packages step, where
-# this step's `|| warn` shrugged it off. A first install cannot hit it — vendor
-# repos arrive with the task tail, after packages; troubleshooting.md has the
-# by-hand fix for a re-run.
+# ── 7. Move conflicting files aside ──────────────────────────────────────────
+# mise refuses to replace a real file, except in template mode, where it
+# overwrites one silently. Move both kinds aside: the skel ~/.bashrc of a new
+# account, or a ~/.ssh/config that predates the companion. (Never --force.)
+#
+# The declared-targets pass runs only when the drop-in is new. Later, those
+# targets are the rendered files, and it would archive them on every run.
+# If anything from here on fails or is interrupted before the replacement is in
+# place, the file goes back: a machine must not be left without its ~/.bashrc.
+trap restore_moved EXIT
+if ((COMPANION_NEW)); then
+    backup_declared "$CUSTOM_CONF" || {
+        unlink_companion
+        die "Could not read the companion's targets, so nothing could be backed up"
+    }
+fi
+backup_differing
 
+# ── 8. Bootstrap ──────────────────────────────────────────────────────────────
+# mise owns the apt lists: it simulates the install and refreshes them if that
+# fails. One case is left: stale lists PLUS a broken third-party source abort the
+# packages step (troubleshooting.md has the fix).
+#
+# --yes: every decision was made above, so mise's own prompts are noise.
 info "Running mise bootstrap..."
-mise bootstrap "${YES[@]}" --skip-dirty
+mise bootstrap --yes --skip-dirty
 
 echo
 ok "Done. Day-to-day from any directory:"
@@ -726,15 +302,12 @@ echo "    mise run setup:profiles    # change this machine's profiles"
 
 # A few tasks are deliberately NOT in the [tasks.bootstrap] chain because they
 # prompt, and would hang an unattended bootstrap. Name them once, here, since
-# nothing else will. The profile-gated ones are matched against the profiles
-# THIS machine selected — read back from miserc.toml so this works whether we
-# just wrote it or it pre-existed.
+# nothing else will.
 echo
 ok "Optional manual steps (interactive, so not in the bootstrap chain):"
 echo "    mise run setup:profiles       # add/remove this machine's profiles"
 echo "    mise run setup:hostname       # rename this machine (also fixes /etc/hosts)"
 echo "    mise run setup:p10k-icon      # pick the prompt's OS icon"
-active_profiles=" $(grep -E '^env' "$MISERC" 2>/dev/null | grep -oE '"[^"]+"' | tr -d '"' | tr '\n' ' ')"
-if [[ "$active_profiles" == *" cosmic "* ]]; then
+if [[ " $active_profiles " == *" cosmic "* ]]; then
     echo "    mise run setup:cosmic-theme   # pick a COSMIC theme (cosmic profile)"
 fi

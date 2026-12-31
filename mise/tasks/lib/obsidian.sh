@@ -1,50 +1,32 @@
 # shellcheck shell=bash
 # Obsidian install/update helpers, shared by install:obsidian and
-# update:obsidian. Source AFTER lib/profile.sh — it needs info/warn/ok/
-# ok_changed/fail/skip/have/gh_curl.
+# update:obsidian. Source AFTER lib/profile.sh — it needs its
+# loggers and `have`.
 #
 # Obsidian ships official AppImages on GitHub releases. We install to
 # ~/.local/bin/obsidian, record the version in a state file (so an update check
 # never has to launch the GUI), and best-effort wire up a .desktop launcher.
 
-OBSIDIAN_REPO="obsidianmd/obsidian-releases"
 OBSIDIAN_BIN="$HOME/.local/bin/obsidian"
 OBSIDIAN_STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/obsidian"
 OBSIDIAN_VERSION_FILE="$OBSIDIAN_STATE_DIR/version"
 OBSIDIAN_DESKTOP_FILE="$HOME/.local/share/applications/obsidian.desktop"
 OBSIDIAN_ICON_FILE="$HOME/.local/share/icons/hicolor/256x256/apps/obsidian.png"
 
-# Cached latest-release JSON (populated by obsidian_fetch_release).
-OBSIDIAN_RELEASE_JSON=""
+# shellcheck source=github.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/github.sh"
 
-# Fetch the latest-release JSON once (cached). Returns non-zero on failure so
-# callers can decide between skip and fail.
-obsidian_fetch_release() {
-    [[ -n "$OBSIDIAN_RELEASE_JSON" ]] && return 0
-    OBSIDIAN_RELEASE_JSON="$(gh_curl -fsSL "https://api.github.com/repos/$OBSIDIAN_REPO/releases/latest")" || return 1
-    [[ -n "$OBSIDIAN_RELEASE_JSON" ]]
-}
-
-# Echo the latest version (leading "v" stripped). Needs obsidian_fetch_release.
-obsidian_latest_version() {
-    printf '%s' "$OBSIDIAN_RELEASE_JSON" \
-        | grep '"tag_name"' | head -1 | sed -E 's/.*"v?([^"]+)".*/\1/'
-}
-
-# Echo the AppImage download URL for this machine's architecture. Empty when
-# the arch is unsupported or no matching asset exists.
-obsidian_appimage_url() {
-    local pattern
+# shellcheck disable=SC2034  # read by the tasks
+# Set OBSIDIAN_LATEST to the newest release that has an AppImage.
+obsidian_find_latest() {
+    local suffix
     case "$(uname -m)" in
-        x86_64) pattern='Obsidian-[0-9.]+\.AppImage"' ;;
-        aarch64 | arm64) pattern='Obsidian-[0-9.]+-arm64\.AppImage"' ;;
-        *) return 0 ;;
+        x86_64) suffix="" ;;
+        aarch64 | arm64) suffix="-arm64" ;;
+        *) skip "No Obsidian AppImage for architecture $(uname -m)" ;;
     esac
-    printf '%s' "$OBSIDIAN_RELEASE_JSON" \
-        | grep '"browser_download_url"' \
-        | grep -E "$pattern" \
-        | head -1 \
-        | sed -E 's/.*"(https[^"]+)".*/\1/'
+    gh_find obsidianmd/obsidian-releases "Obsidian-[0-9.]+$suffix\\.AppImage"
+    OBSIDIAN_LATEST="${GH_TAG#v}"
 }
 
 # Echo the installed version, or nothing if Obsidian isn't installed / unknown.
@@ -93,36 +75,18 @@ EOF
     fi
 }
 
-# Download the AppImage for the given version/url, install it to ~/.local/bin,
-# record the version, and run desktop integration. A download failure is
-# environmental, so it `skip`s (exits 0) rather than aborting the bootstrap
-# chain — call this from the task's main shell, not a subshell.
+# Install the release obsidian_find_latest found, record its version, and run
+# desktop integration. Skips (exits 0) on a failed download, so call it from the
+# task's main shell, not a subshell.
 obsidian_install_appimage() {
-    local version="$1" url="$2" tmp
-    [[ -n "$url" ]] || skip "No Obsidian AppImage for architecture $(uname -m)"
-
-    mkdir -p "$(dirname "$OBSIDIAN_BIN")" "$OBSIDIAN_STATE_DIR"
-
-    tmp="$(mktemp)"
-    info "Downloading Obsidian $version ..."
-    if ! curl -fSL -o "$tmp" "$url"; then
-        rm -f "$tmp"
-        skip "Failed to download the Obsidian AppImage from $url"
+    local version="$1"
+    # A binary with no version stamp was not put there by this task.
+    if [[ -e "$OBSIDIAN_BIN" && ! -f "$OBSIDIAN_VERSION_FILE" ]]; then
+        skip "$OBSIDIAN_BIN was not installed by this task — move it aside, then re-run"
     fi
-    chmod +x "$tmp"
-    # Prove the download is an AppImage before recording it as the installed
-    # version. It used to be moved into place and stamped unconditionally, so a
-    # truncated or HTML-error download was remembered as "$version" forever:
-    # obsidian_installed_version then reported it and both install:obsidian and
-    # update:obsidian said "up to date" and never retried.
-    if ! head -c 4 "$tmp" | grep -q $'\x7fELF'; then
-        rm -f "$tmp"
-        skip "The downloaded Obsidian AppImage is not an executable (truncated or an error page?)"
-    fi
-    mv "$tmp" "$OBSIDIAN_BIN"
+    install_appimage "Obsidian $version" "$OBSIDIAN_BIN"
+    mkdir -p "$OBSIDIAN_STATE_DIR"
     printf '%s\n' "$version" >"$OBSIDIAN_VERSION_FILE"
-    ok_changed "Obsidian $version installed to $OBSIDIAN_BIN"
-
     obsidian_desktop_integration "$version"
 
     # Make obsidian resolvable in the current session.

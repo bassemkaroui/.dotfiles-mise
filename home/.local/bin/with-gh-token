@@ -1,0 +1,13 @@
+#!/bin/sh
+# with-gh-token <command> [args...] — run one command with $GITHUB_TOKEN and
+# $GH_TOKEN set from gh's login. The shells do not export a token: every program
+# started from them could read it. git, gh and mise get theirs without this.
+[ $# -gt 0 ] || {
+    echo "usage: with-gh-token <command> [args...]" >&2
+    exit 2
+}
+token="$(gh auth token)" || {
+    echo "with-gh-token: no token from gh; log in with: gh auth login" >&2
+    exit 1
+}
+GITHUB_TOKEN="$token" GH_TOKEN="$token" exec "$@"

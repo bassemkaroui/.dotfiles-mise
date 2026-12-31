@@ -15,24 +15,17 @@
 # repo does not manage.
 #
 # Usage:
-#   sandbox/mkhome.sh [--keep] [--two-pass] [--profiles "graphical,ai,dev"] [--] [mise args...]
+#   sandbox/mkhome.sh [--keep] [--profiles "graphical,ai,dev"] [--] [mise args...]
 #
 # Default action is `mise bootstrap status`; pass extra args to run something
 # else, e.g.:
 #   sandbox/mkhome.sh -- bootstrap dotfiles apply --dry-run
 #   sandbox/mkhome.sh --profiles graphical,gnome -- bootstrap --only dotfiles --dry-run
-#   sandbox/mkhome.sh --two-pass --profiles gnome -- bootstrap dotfiles status
+#   sandbox/mkhome.sh --profiles gnome -- bootstrap dotfiles status
 #
-# --two-pass mirrors install.sh's real first run: link the config family with
-# `bootstrap --only dotfiles` under MISE_GLOBAL_CONFIG_FILE, then drop the
-# variable. WITHOUT it the sandbox can only ever see CORE entries — the
-# variable suppresses config.<profile>.toml, so a profile-specific
-# assertion made in single-pass mode silently passes for the wrong reason.
-#
-# The sandbox mirrors the real first-run flow: ~/.config/mise is a real
-# directory holding a machine-local miserc.toml, and mise is pointed at the
-# repo's config with MISE_GLOBAL_CONFIG_FILE (which is what install.sh does
-# before the config links exist).
+# The sandbox starts where install.sh hands over to mise: ~/.config/mise is a
+# real directory with a machine-local miserc.toml and links to this repo's
+# config, so every selected profile is visible. Nothing else is applied.
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -41,16 +34,11 @@ REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # they had been requested. Only --profiles selects.
 PROFILES=""
 KEEP=0
-TWO_PASS=0
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --keep)
             KEEP=1
-            shift
-            ;;
-        --two-pass)
-            TWO_PASS=1
             shift
             ;;
         --profiles)
@@ -120,20 +108,18 @@ ln -s "$REPO" "$HOME/.dotfiles-mise"
     fi
 } >"$XDG_CONFIG_HOME/mise/miserc.toml"
 
-# Before the config links exist, point mise at the repo config directly — the
-# same mechanism install.sh uses on a first run.
-export MISE_GLOBAL_CONFIG_FILE="$REPO/mise/config.toml"
+# shellcheck disable=SC2034  # read by lib/deploy.sh
+CONF="$XDG_CONFIG_HOME/mise"
+warn() { echo "sandbox: $*" >&2; }
+ok() { :; }
+# shellcheck source=../mise/tasks/lib/deploy.sh
+source "$REPO/mise/tasks/lib/deploy.sh"
+# Through ~/.dotfiles-mise, so the links read exactly as mise would write them.
+REPO="$HOME/.dotfiles-mise" link_mise_config
 
 cd "$HOME"
-mise trust "$REPO/mise/config.toml" >/dev/null 2>&1 || true
+echo "── sandbox HOME: $HOME (keep=$KEEP, profiles=${PROFILES:-none}) ──" >&2
 
-echo "── sandbox HOME: $HOME (keep=$KEEP, two-pass=$TWO_PASS, profiles=${PROFILES:-none}) ──" >&2
-
-if [[ $TWO_PASS -eq 1 ]]; then
-    mise bootstrap --only dotfiles --yes >/dev/null
-    unset MISE_GLOBAL_CONFIG_FILE
-    mise trust "$XDG_CONFIG_HOME/mise/config.toml" >/dev/null 2>&1 || true
-fi
 if [[ $# -gt 0 ]]; then
     mise "$@"
 else

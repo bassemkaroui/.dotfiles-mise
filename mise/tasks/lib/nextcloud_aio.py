@@ -175,10 +175,16 @@ def show(value: object) -> str:
 
 
 def container_state() -> str:
-    """Docker's State.Status for the mastercontainer, or "absent"."""
+    """Docker's State.Status for the mastercontainer, or "absent".
+
+    Only Docker saying so means absent. Any other failure is "unknown", so that a
+    daemon which did not answer never leads to a second container.
+    """
     proc = run("docker", "container", "inspect", MASTER)
-    if proc is None or proc.returncode != 0:
+    if proc is None:
         return "absent"
+    if proc.returncode != 0:
+        return "absent" if "no such container" in proc.stderr.lower() else "unknown"
     try:
         return json.loads(proc.stdout)[0].get("State", {}).get("Status", "unknown")
     except (json.JSONDecodeError, IndexError):
@@ -224,6 +230,9 @@ def cmd_serve() -> int:
         return 1
     proxy = str((handler or {}).get("Proxy", ""))
     target = proxy.removeprefix("http://").replace("localhost", "127.0.0.1").rstrip("/")
+    if any(on and hostport.endswith(":443") for hostport, on in (cfg.get("AllowFunnel") or {}).items()):
+        print("Funnel is on for :443, so this is open to the whole INTERNET; turn it off: sudo tailscale funnel --https=443 off")
+        return 2
     if target == BACKEND:
         print(f"https :443 / -> http://{BACKEND}")
         return 0

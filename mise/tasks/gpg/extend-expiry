@@ -4,6 +4,7 @@
 #USAGE flag "--period <period>" help="Extension period: Nd/Nw/Nm/Ny, ISO date (YYYY-MM-DD), or 0 for never" default="1y"
 #USAGE flag "--key <fpr>" help="Fingerprint (or suffix) of the primary key to extend; skips the picker"
 #USAGE flag "--yes" help="Apply without confirming"
+#USAGE flag "--allow-shorten" help="With --yes: also apply a period that ends before the current expiry"
 set -eo pipefail
 
 # shellcheck disable=SC2034  # consumed by the logging helpers in lib/profile.sh
@@ -21,30 +22,25 @@ WANT_KEY="${usage_key:-}"
 # shellcheck disable=SC2034  # read by confirm() in lib/gpg.sh, which is sourced above
 ASSUME_YES="${usage_yes:-false}"
 
-# Best-effort human preview of where the new expiry will land.
-# Returns "never" for 0, "YYYY-MM-DD" when we can compute it, "(computed by gpg)" otherwise.
-preview_new_expiry() {
-    local p="$1"
-    if [[ "$p" == "0" ]]; then
+# new_expiry_epoch <period> — when gpg will let the key expire: an epoch, "never",
+# or nothing for a form only gpg understands. gpg counts a month as 30 days and a
+# year as 365.
+new_expiry_epoch() {
+    local n
+    if [[ "$1" == "0" ]]; then
         printf 'never'
-        return
-    fi
-    if [[ "$p" =~ ^([0-9]+)([dwmy])$ ]]; then
-        local n="${BASH_REMATCH[1]}" unit="${BASH_REMATCH[2]}"
-        local word
-        case "$unit" in
-            d) word=day ;;
-            w) word=week ;;
-            m) word=month ;;
-            y) word=year ;;
+    elif [[ "$1" =~ ^([0-9]+)([dwmy])$ ]]; then
+        n="${BASH_REMATCH[1]}"
+        case "${BASH_REMATCH[2]}" in
+            d) ;;
+            w) n=$((n * 7)) ;;
+            m) n=$((n * 30)) ;;
+            y) n=$((n * 365)) ;;
         esac
-        date -u -d "now + $n $word" +%Y-%m-%d 2>/dev/null && return
+        printf '%d' "$(($(date +%s) + n * 86400))"
+    elif [[ "$1" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; then
+        date -u -d "$1" +%s 2>/dev/null || true
     fi
-    if [[ "$p" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; then
-        printf '%s' "$p"
-        return
-    fi
-    printf '(computed by gpg)'
 }
 
 mapfile -t primaries < <(primary_fprs)
@@ -95,19 +91,43 @@ while IFS= read -r row; do
 done < <(secret_keys_stream | awk -F"$GPG_FS" -v fpr="$selected" '$2 == fpr')
 
 echo
-projected="$(preview_new_expiry "$PERIOD")"
+new_epoch="$(new_expiry_epoch "$PERIOD")"
+case "$new_epoch" in
+    never) projected="never" ;;
+    "") projected="(computed by gpg)" ;;
+    *) projected="$(format_date "$new_epoch")" ;;
+esac
 info "Will extend primary + all subkeys by: $PERIOD  (→ $projected)"
+
+# Field 5 is the expiry. "Never" outlasts any date.
+shortened="$(secret_keys_stream | awk -F"$GPG_FS" -v fpr="$selected" -v new="$new_epoch" '
+    $2 == fpr && new ~ /^[0-9]+$/ && ($5 == "" || $5 > new + 86400) { n++ } END { print n + 0 }')"
+if ((shortened > 0)); then
+    warn "$shortened of these would expire EARLIER than now"
+    [[ "$ASSUME_YES" != "true" || "${usage_allow_shorten:-false}" == "true" ]] \
+        || fail "Refusing under --yes — pass --allow-shorten as well if that is what you want"
+fi
 
 confirm "Apply?" || {
     warn "Aborted — no changes made"
     exit 0
 }
 
-gpg --quiet --quick-set-expire "$selected" "$PERIOD" >/dev/null
-ok_changed "Extended primary key $(short_fpr "$selected") by $PERIOD"
+expiries() { secret_keys_stream | awk -F"$GPG_FS" -v fpr="$selected" '$2 == fpr { print $3, $5 }'; }
 
-gpg --quiet --quick-set-expire "$selected" "$PERIOD" '*' >/dev/null
-ok_changed "Extended all subkeys of $(short_fpr "$selected") by $PERIOD"
+gpg --quiet --quick-set-expire "$selected" "$PERIOD" >/dev/null
+# By fingerprint. gpg's '*' means "every subkey that has not expired yet", so it
+# skips exactly the ones this task is needed for, and still exits 0.
+mapfile -t subkeys < <(secret_keys_stream | awk -F"$GPG_FS" -v fpr="$selected" '$1 == "sub" && $2 == fpr { print $3 }')
+((${#subkeys[@]} == 0)) || gpg --quiet --quick-set-expire "$selected" "$PERIOD" "${subkeys[@]}" >/dev/null
+
+# Believe the keyring, not the exit code.
+while read -r fpr epoch; do
+    [[ -z "$epoch" ]] || ((epoch > $(date +%s))) || fail "$(short_fpr "$fpr") is still expired — gpg did not extend it"
+    [[ ! "$new_epoch" =~ ^[0-9]+$ || (-n "$epoch" && $((epoch - new_epoch)) -lt 86400 && $((new_epoch - epoch)) -lt 86400) ]] \
+        || fail "$(short_fpr "$fpr") did not get the new expiry"
+done < <(expiries)
+ok_changed "Extended $(short_fpr "$selected") and its ${#subkeys[@]} subkey(s) by $PERIOD"
 
 echo
 info "New expiry:"

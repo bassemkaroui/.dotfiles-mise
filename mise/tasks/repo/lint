@@ -83,10 +83,8 @@ step_failed() {
 }
 
 # ─── 1. Config collision lint ─────────────────────────────────────────────────
-# Repo mode only. `--live` is deliberately NOT run here: it inspects
-# ~/.config/mise on the machine you happen to be sitting at, which cannot be
-# green until this repo is cut over. install.sh runs it at the moment it
-# matters; CI runs it inside a sandbox.
+# Repo mode only: --live inspects ~/.config/mise on this one machine, which says
+# nothing about a commit. install.sh and setup:custom-hookup run that.
 if have python3; then
     if python3 scripts/lint-config.py; then
         ok "lint-config (repo) passed"
@@ -133,6 +131,30 @@ elif [[ -n "${CI:-}" ]]; then
     step_failed "python3 not found, but CI must run every check (apt-get install -y python3)"
 else
     warn "python3 not found — skipping the config lint and python syntax checks"
+fi
+
+# ─── 1b. Tests, task definitions, lockfiles ───────────────────────────────────
+if have python3; then
+    if out="$(python3 tests/test_scripts.py 2>&1)"; then
+        ok "tests passed"
+    else
+        printf '%s\n' "$out"
+        step_failed "tests failed"
+    fi
+fi
+if have mise; then
+    if out="$(mise tasks validate --errors-only 2>&1)"; then
+        ok "mise tasks validate passed"
+    else
+        printf '%s\n' "$out"
+        step_failed "mise tasks validate reported errors"
+    fi
+    if out="$(usage_check=true DOTFILES_MISE_REPO="$REPO" bash mise/tasks/update/tools 2>&1)"; then
+        ok "the lockfiles cover every tool"
+    else
+        printf '%s\n' "$out"
+        step_failed "the lockfiles do not match the config"
+    fi
 fi
 
 # ─── 2. shellcheck ────────────────────────────────────────────────────────────
@@ -248,7 +270,7 @@ syntax_check() {
 }
 syntax_check bash \
     home/.bashrc home/.profile home/.bash_logout \
-    home/.git-completion.bash home/.git-prompt.sh \
+    home/.git-completion.bash home/.git-prompt.sh home/.local/bin/texlive \
     home/.git-template/hooks/pre-commit
 syntax_check zsh \
     home/.zshrc home/.zshenv home/.zprofile home/.p10k.zsh home/.fzf.zsh

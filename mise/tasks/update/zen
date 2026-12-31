@@ -37,9 +37,8 @@ if [[ -z "$CURRENT" ]]; then
 fi
 ok "Zen installed: $CURRENT"
 
-zen_fetch_release || skip "Could not reach the GitHub releases API"
-LATEST="$(zen_latest_version)"
-[[ -n "$LATEST" ]] || skip "Could not determine the latest Zen version"
+zen_find_latest
+LATEST="$ZEN_LATEST"
 
 if [[ "$CURRENT" == "$LATEST" ]]; then
     ok "Zen is up to date ($CURRENT)"
@@ -52,5 +51,5 @@ if [[ "$CHECK" == "true" ]]; then
 fi
 
 info "Updating Zen $CURRENT → $LATEST"
-zen_install_tarball "$LATEST" "$(zen_tarball_url)"
+zen_install_tarball "$LATEST"
 ok "Zen updated to $(zen_installed_version)"

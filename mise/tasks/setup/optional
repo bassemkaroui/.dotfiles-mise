@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+#MISE description="Run the given tasks one by one, continue past failures, and report them at the end"
+#MISE raw=true
+#USAGE arg "<task>" var=#true help="Task names"
+set -eo pipefail
+
+# shellcheck disable=SC2034  # consumed by the logging helpers in lib/profile.sh
+TASK_NAME="setup:optional"
+# shellcheck source=../lib/profile.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../lib/profile.sh"
+
+# [tasks.bootstrap] stops at the first step that fails, so one bad download would
+# cost a machine every app after it. This keeps going, and still exits non-zero:
+# a bootstrap that lost something must not look like one that did not.
+trap 'exit 130' INT
+
+failed=()
+for task in "$@"; do
+    mise run "$task" || failed+=("$task")
+done
+
+((${#failed[@]} == 0)) || fail "These failed; everything else was set up. Re-run each with 'mise run <name>': ${failed[*]}"

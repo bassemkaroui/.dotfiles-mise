@@ -4,9 +4,10 @@
 # version bump) to have the upstream reference available locally.
 set -euo pipefail
 
-# Pin MISE_DOCS_REF to the tag matching your installed mise (e.g. v2026.7.7)
-# when you want the docs to describe exactly the behavior you verified against.
-BASE="https://raw.githubusercontent.com/jdx/mise/${MISE_DOCS_REF:-main}/docs"
+# The docs of the installed version by default, so they describe the mise that is
+# here. MISE_DOCS_REF=main gets the newest.
+REF="${MISE_DOCS_REF:-v$(mise --version | cut -d' ' -f1)}"
+BASE="https://raw.githubusercontent.com/jdx/mise/$REF/docs"
 DEST="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/upstream"
 
 FILES=(
@@ -17,6 +18,9 @@ FILES=(
     configuration/settings.md
     templates.md
     tasks/task-configuration.md
+    tasks/file-tasks.md
+    dev-tools/mise-lock.md
+    dev-tools/lock-ci.md
     # The declarative resource sections added in 2026.8.x (mise bootstrap
     # became a config-management tool): privileged files, Linux accounts,
     # systemd services, firewall, compose projects, secret inputs, SSH targets.
@@ -30,7 +34,6 @@ FILES=(
     bootstrap/repos.md
     bootstrap/shell.md
     bootstrap/systemd.md
-    bootstrap/user.md
     bootstrap/launchd.md
     bootstrap/macos-defaults.md
     bootstrap/packages/index.md
@@ -44,11 +47,16 @@ FILES=(
     bootstrap/packages/plugins.md
 )
 
+failed=0
 for f in "${FILES[@]}"; do
     mkdir -p "$DEST/$(dirname "$f")"
-    if curl -sfL "$BASE/$f" -o "$DEST/$f"; then
+    # Removed first: a page that is gone upstream must not survive from last time.
+    rm -f "$DEST/$f"
+    if curl -sfL --connect-timeout 15 --max-time 60 "$BASE/$f" -o "$DEST/$f"; then
         echo "OK   $f"
     else
         echo "FAIL $f" >&2
+        failed=1
     fi
 done
+exit "$failed"

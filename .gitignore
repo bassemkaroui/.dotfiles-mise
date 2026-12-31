@@ -6,6 +6,8 @@
 /mise/miserc.toml*
 /mise/config.local.toml
 /mise/config.*.local.toml
+/mise/mise.local.lock
+/mise/mise.*.local.lock
 /mise/conf.d/
 # mise's project-level local override, at any depth (this repo's mise/ dir is
 # auto-discovered as a project config, mise_behaviours.md 4).

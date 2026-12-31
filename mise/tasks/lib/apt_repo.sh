@@ -48,8 +48,11 @@ declare -A APT_REPOS=(
     [vagrant]="hashicorp-archive-keyring.gpg|https://apt.releases.hashicorp.com/gpg|https://apt.releases.hashicorp.com|@CODENAME@|main|amd64"
 )
 
-# Set to 1 by apt_repo_write when it actually writes something; consumed and
-# reset by apt_repo_refresh.
+# These run unattended: give up on a dead connection instead of hanging.
+APT_CURL_LIMITS=(--connect-timeout 15 --max-time 60)
+
+# Set to 1 by apt_repo_write when apt's lists need a refresh; consumed and reset
+# by apt_repo_refresh.
 # shellcheck disable=SC2034  # part of this lib's API, read by sourcing tasks
 APT_REPO_CHANGED=0
 
@@ -101,6 +104,13 @@ apt_repo_enabled() {
     return 1
 }
 
+# apt_repo_fetched <uri> — true when apt has package lists from this repo.
+apt_repo_fetched() {
+    local policy
+    policy="$(apt-cache policy 2>/dev/null || true)"
+    [[ "$policy" == *" ${1%/}"[/\ ]* ]]
+}
+
 # ─── Writing a repo ───────────────────────────────────────────────────────────
 
 # apt_repo_install_key <key_url> <keyring_basename>
@@ -113,7 +123,7 @@ apt_repo_install_key() {
     local key_url="$1" keyring="$2" dest="/usr/share/keyrings/$2" tmp rc=0
 
     tmp="$(mktemp)" || return 1
-    if ! curl -fsSL -o "$tmp" "$key_url"; then
+    if ! curl -fsSL "${APT_CURL_LIMITS[@]}" -o "$tmp" "$key_url"; then
         rm -f "$tmp"
         warn "Could not download the signing key: $key_url"
         return 1
@@ -182,6 +192,9 @@ apt_repo_write() {
 
     if apt_repo_enabled "$uris"; then
         ok "apt repo already enabled: $slug"
+        # Enabled but never fetched: the refresh that followed the write failed.
+        # Ask for another, or its packages stay "Unable to locate" for good.
+        apt_repo_fetched "$uris" || APT_REPO_CHANGED=1
         return 0
     fi
 
@@ -193,6 +206,14 @@ apt_repo_write() {
         warn "Adding the $slug apt repo needs root, and sudo cannot ask for a password here"
         return 1
     }
+
+    # A vendor may not publish this release yet. Its suite must not be written
+    # then: every later `apt-get update` on the machine would fail on it.
+    if ! curl -fsSL "${APT_CURL_LIMITS[@]}" -o /dev/null "${uris%/}/dists/$suites/InRelease" \
+        && ! curl -fsSL "${APT_CURL_LIMITS[@]}" -o /dev/null "${uris%/}/dists/$suites/Release"; then
+        warn "The $slug repo has no '$suites' suite, or cannot be reached — not adding it"
+        return 1
+    fi
 
     apt_repo_install_key "$key_url" "$keyring" || return 1
 

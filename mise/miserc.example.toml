@@ -9,7 +9,7 @@
 #   cosmic     ddcutil/i2c setup (theme: run setup:cosmic-theme)  (implies: graphical)
 #   ai         claude, sandbox-runtime
 #   claude2    a second Claude Code config dir, ~/.claude-2 (its files come from the companion repo)
-#   dev        uv, corepack, pre-commit, doppler
+#   dev        corepack, pre-commit, doppler, pandoc
 #   yazi       yazi + preview stack (glow, hexyl, duckdb)
 #   neovim     neovim, tree-sitter-cli, personal nvim config
 #   media      ffmpeg + imagemagick (apt)

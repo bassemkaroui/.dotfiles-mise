@@ -39,9 +39,19 @@ report_state() {
         ok "Tailnet: $(printf '%s' "$status" | head -1)"
         return 0
     fi
+    if [[ "$status" == *"is stopped"* ]]; then
+        info "Tailscale is stopped on this machine — start it with: sudo tailscale up"
+        return 0
+    fi
     if [[ -n "${TAILSCALE_AUTHKEY:-}" ]]; then
+        # Through a file: an argument is visible in `ps` and in sudo's log.
+        local keyfile rc=0
+        keyfile="$(mktemp)" # mktemp creates it 0600
+        printf '%s' "$TAILSCALE_AUTHKEY" >"$keyfile"
         info "Joining the tailnet with \$TAILSCALE_AUTHKEY ..."
-        if sudo_ok && sudo -n tailscale up --auth-key "$TAILSCALE_AUTHKEY"; then
+        { sudo_ok && sudo -n tailscale up --auth-key="file:$keyfile"; } || rc=$?
+        rm -f "$keyfile"
+        if ((rc == 0)); then
             ok_changed "Joined the tailnet"
         else
             warn "Could not join with \$TAILSCALE_AUTHKEY — join by hand: sudo tailscale up"

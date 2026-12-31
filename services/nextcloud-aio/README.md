@@ -78,8 +78,9 @@ server address.
 - **Changing a setting**: change it in AIO, then record it in `settings.toml`. Until you do, the
   settings check reports the difference.
 - **Changing `compose.yaml`** is not picked up automatically. Stop the containers in AIO's
-  interface, run `docker compose -f ~/.dotfiles-mise/services/nextcloud-aio/compose.yaml up -d
-  --force-recreate`, then start them again from the interface. **Never add `--remove-orphans`**:
+  interface, run `[ -n "$NEXTCLOUD_DATADIR" ] || unset NEXTCLOUD_DATADIR; docker compose -f
+  ~/.dotfiles-mise/services/nextcloud-aio/compose.yaml up -d --force-recreate` in a shell where mise
+  is active (AIO would save an empty value as its data directory), then start them again from the interface. **Never add `--remove-orphans`**:
   AIO puts its own containers in the same compose project, so compose would delete them as orphans.
 
 ## Keeping the files on another disk

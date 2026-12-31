@@ -46,7 +46,7 @@ source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../lib/profile.sh"
 # Rules:
 #   - a dirty repo is never touched — and dirt is worse than untidy here: ANY
 #     untracked non-ignored file in ANY declared clone makes `mise bootstrap`
-#     itself exit 1 at step 2, before dotfiles, tools and the entire imperative
+#     itself exit 1 at the repos step, before dotfiles, tools and the entire imperative
 #     tail (verified; gitignored files are fine). It is reported below as the
 #     bootstrap-breaking problem it is, with the remedy.
 #   - only fast-forward: no merges, no rebases, no resets, ever

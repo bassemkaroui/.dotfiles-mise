@@ -1,10 +1,6 @@
 # Profile: dev — dev/build/secrets tooling (old conf.d/dev.toml)
-# corepack activation (`corepack enable`) runs in the [bootstrap.hooks.post-tools]
-# hook in config.toml, guarded on `command -v corepack` (the hook can't see
-# profiles, so it self-gates on corepack being present).
+# `corepack enable` runs in the post-tools hook in config.toml, when it is present.
 [tools]
-# uv moved to core config.toml on 2026-07-21: `pipx:urlscan` is a core tool and
-# mise's pipx backend uses uv when present, so uv is no longer optional.
 "npm:corepack" = "latest"
 pre-commit = "latest"
 # Plain "latest", no `exe`: the registry now resolves doppler to the github

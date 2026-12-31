@@ -88,6 +88,8 @@ current_icon() {
 # Replace the line if present, append it otherwise — never duplicate it.
 write_icon() {
     local icon="$1" tmp
+    # It is written into a file that zsh runs.
+    [[ "$icon" != *[\'\\]* ]] || fail "An icon cannot contain a quote or a backslash"
     # Unconditionally, in BOTH branches: the replace branch below skipped it,
     # so setting an icon on a machine whose file already had the typeset line
     # left no record that the question had been answered.
@@ -199,9 +201,9 @@ KEEP_NUM=$((CUSTOM_NUM + 1))
 printf '    %d) Paste your own — browse at %s\n' "$CUSTOM_NUM" "$URL"
 printf '    %d) Keep the default (and stop asking)\n\n' "$KEEP_NUM"
 printf '  Choose [1-%d]: ' "$KEEP_NUM"
-read -r CHOICE
+read -r CHOICE || CHOICE="" # end of file (Ctrl-D) declines
 
-if [[ -z "$CHOICE" || ! "$CHOICE" =~ ^[0-9]+$ ]] || ((CHOICE < 1 || CHOICE > KEEP_NUM)); then
+if [[ -z "$CHOICE" || ! "$CHOICE" =~ ^[1-9][0-9]*$ ]] || ((CHOICE < 1 || CHOICE > KEEP_NUM)); then
     warn "Not a valid choice — leaving the icon alone (nothing written)"
     exit 0
 fi
@@ -215,7 +217,7 @@ fi
 
 if ((CHOICE == CUSTOM_NUM)); then
     printf '  Browse %s, then paste the glyph here: ' "$URL"
-    read -r ICON
+    read -r ICON || ICON=""
     [[ -n "$ICON" ]] || {
         warn "Nothing pasted — leaving the icon alone"
         exit 0

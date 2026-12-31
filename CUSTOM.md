@@ -110,7 +110,8 @@ in the companion, private, to commit when you like. `commands/`, `skills/` and
 not deploy.
 
 They were in the public repo until 2026-12-31. On a machine set up before that,
-update mise (`mise self-update`) first. Claude Code and `glab` have probably written into the
+update mise first (`mise self-update`; a release under 24 hours old also needs
+`--minimum-release-age 0s`). Claude Code and `glab` have probably written into the
 old public files there, and `git pull` refuses while they have local changes:
 
 ```bash

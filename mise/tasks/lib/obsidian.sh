@@ -57,13 +57,16 @@ obsidian_installed_version() {
 # Obsidian shows up in the application menu. Never fatal — AppImage extraction
 # fails on FUSE-less hosts, where the launcher just gets a blank icon.
 obsidian_desktop_integration() {
-    local version="$1" extract_dir
+    local version="$1" extract_dir icon
     mkdir -p "$(dirname "$OBSIDIAN_DESKTOP_FILE")" "$(dirname "$OBSIDIAN_ICON_FILE")"
 
+    # The real file, not the AppImage's top-level obsidian.png: that one is a
+    # symlink into usr/share/icons, and extracted alone it dangles.
+    icon="usr/share/icons/hicolor/256x256/apps/obsidian.png"
     extract_dir="$(mktemp -d)"
-    if (cd "$extract_dir" && "$OBSIDIAN_BIN" --appimage-extract obsidian.png >/dev/null 2>&1) \
-        && [[ -f "$extract_dir/squashfs-root/obsidian.png" ]]; then
-        cp "$extract_dir/squashfs-root/obsidian.png" "$OBSIDIAN_ICON_FILE"
+    if (cd "$extract_dir" && "$OBSIDIAN_BIN" --appimage-extract "$icon" >/dev/null 2>&1) \
+        && [[ -f "$extract_dir/squashfs-root/$icon" ]]; then
+        cp "$extract_dir/squashfs-root/$icon" "$OBSIDIAN_ICON_FILE"
         ok "Installed the Obsidian icon"
     else
         warn "Could not extract the Obsidian icon — the menu entry may show a blank icon"

@@ -46,8 +46,9 @@ the group are in place the steps report `unchanged` and never ask for sudo again
 ### A clone with a `ref` fails to fast-forward
 
 `ref = "<branch>"` means **mise** fast-forwards it on every apply. If you have committed to that
-branch locally, the fast-forward fails and aborts the bootstrap. A fork you commit to is a latent
-whole-machine failure — either push it, or drop the `ref`.
+branch locally, or it diverged, the fast-forward fails. Every such clone here is `optional`, so the
+bootstrap warns, goes on, and leaves the clone at its old commit. Without `optional` it would stop
+there. Push your commits, or drop the `ref`.
 
 It also happens with **no local commits at all**, when upstream rewrites the branch: the clone
 then holds the pre-rewrite lineage and reads as ahead-and-behind. `~/.tmux` did exactly this
@@ -329,7 +330,7 @@ permissions entry's target is a whole directory, and moving it aside moves your 
 Each check's hint line is the fix. They are the `[doctor.checks]` in `mise/config.toml` (plus
 `nerd-font`, `i2c-membership` and `tree-sitter-runs` from the graphical, cosmic and neovim
 profile files), each one a failure mode from this page. `i2c-membership` checks the *session's*
-groups, so it keeps failing after `setup:cosmic` until you log out and back in. The four
+groups, so it keeps failing after `setup:cosmic` until you log out and back in. The five
 `nextcloud-aio-*` checks come from `config.nextcloud.toml`; see the next entry.
 
 ### `install:nextcloud-aio` skipped, or a `nextcloud-aio-*` check FAILs

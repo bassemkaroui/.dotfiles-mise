@@ -197,6 +197,10 @@ class GpgExtend(Case):
         task = f"{TASKS}/gpg/extend-expiry"
         refused = self.run_cmd(task, usage_period="1y", usage_yes="true")
         self.assertEqual(refused.returncode, 1, "shortened a 20y key under --yes")
+        for period in ("30", "08", "20260101T000000"):  # days without a unit; a form only gpg reads
+            refused = self.run_cmd(task, usage_period=period, usage_yes="true")
+            self.assertEqual(refused.returncode, 1, f"accepted --period {period}")
+            self.assertRegex(refused.stdout + refused.stderr, "Refusing under --yes|Cannot tell when")
         result = self.run_cmd(task, usage_period="1y", usage_yes="true", usage_allow_shorten="true")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         expiries = [int(row[6]) for row in self.rows() if row[0] in ("pub", "sub")]
@@ -207,6 +211,39 @@ class GpgExtend(Case):
     def test_broken_gpg_is_not_an_empty_keyring(self):
         self.write("gnupg/gpg.conf", "no-such-option\n")
         self.assertEqual(self.run_cmd(f"{TASKS}/gpg/check-expiry", usage_strict="true").returncode, 1)
+
+
+class GnomeExtensions(Case):
+    def test_second_run_before_the_shell_restart(self):
+        """The shell doesn't know a new extension yet: don't install or restore it twice."""
+        stubs = {
+            "gnome-shell": "echo GNOME Shell 46.0",
+            "gnome-extensions": """case "$1" in
+                info|enable) exit 1 ;;
+                install) echo install >>"$HOME/log"; mkdir -p "$HOME/.local/share/gnome-shell/extensions/a@b" ;;
+            esac""",
+            "curl": """case "$*" in *-o*) ;; *) echo '{"download_url":"/x"}' ;; esac""",
+            "jq": "echo /x",
+            "dconf": 'echo "$1" >>"$HOME/log"; [ "$1" != dump ] || echo original',
+        }
+        for name, body in stubs.items():
+            with open(self.path("bin", name), "w") as f:
+                f.write(f"#!/bin/sh\n{body}\n")
+            os.chmod(self.path("bin", name), 0o755)
+        data = self.path(".local/share/gnome-extensions")
+        os.makedirs(data)
+        for name, text in (("manifest.txt", "a@b\n"), ("extension-settings.dconf", "[/]\n")):
+            with open(os.path.join(data, name), "w") as f:
+                f.write(text)
+        env = self.env | {"MISE_ENV": "gnome", "DBUS_SESSION_BUS_ADDRESS": "stub", "DOTFILES_MISE_REPO": REPO}
+        for _ in range(2):
+            r = subprocess.run(
+                ["bash", f"{TASKS}/install/gnome-extensions"], env=env, capture_output=True, text=True
+            )
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        with open(self.path("log")) as f:
+            self.assertEqual(f.read().split(), ["install", "dump", "load"])
+        self.assertIn("waiting for a GNOME Shell restart", r.stdout + r.stderr)
 
 
 class Install(Case):

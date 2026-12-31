@@ -157,7 +157,7 @@ for row in "${rows[@]}"; do
             elif git -C "$path" merge-base --is-ancestor HEAD "$target_sha" 2>/dev/null; then
                 info "$name — behind '$ref'; \`mise bootstrap\` will fast-forward it"
             else
-                warn "$name — DIVERGED from '$ref': \`mise bootstrap\` will fail here (no fast-forward)."
+                warn "$name — DIVERGED from '$ref': it cannot be fast-forwarded, so \`mise bootstrap\` stops updating it."
                 warn "        Inspect: git -C $path log --oneline $target_sha..HEAD"
                 ((failed++)) || true
             fi

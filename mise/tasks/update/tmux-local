@@ -58,7 +58,7 @@ fi
 if [[ "$(git -C "$HOME/.tmux" rev-parse --is-shallow-repository 2>/dev/null)" == false ]]; then
     seen="$(git -C "$HOME/.tmux" log --no-abbrev --raw --format= -- .tmux.conf.local 2>/dev/null || true)"
     if [[ "$seen" != *"$(git hash-object "$BASE")"* ]]; then
-        skip "$HOME/.tmux is older than the last synced template — update it first: mise bootstrap repos"
+        skip "$HOME/.tmux is older than the last synced template — update it first: mise bootstrap repos apply"
     fi
 fi
 

@@ -103,7 +103,7 @@ def main() -> int:
                 f"UNREACHABLE: {where}\n"
                 f"    url: {url}\n"
                 f"    git ls-remote said: {payload}\n"
-                f"    A failing clone aborts the whole bootstrap — every fresh install breaks."
+                f"    A fresh install skips it (`optional`) or stops there (any other)."
             )
             continue
         if ref:

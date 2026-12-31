@@ -24,15 +24,15 @@ ASSUME_YES="${usage_yes:-false}"
 
 # new_expiry_epoch <period> — when gpg will let the key expire: an epoch, "never",
 # or nothing for a form only gpg understands. gpg counts a month as 30 days and a
-# year as 365.
+# year as 365, and a bare number as days.
 new_expiry_epoch() {
     local n
     if [[ "$1" == "0" ]]; then
         printf 'never'
-    elif [[ "$1" =~ ^([0-9]+)([dwmy])$ ]]; then
-        n="${BASH_REMATCH[1]}"
+    elif [[ "$1" =~ ^([0-9]+)([dwmy]?)$ ]]; then
+        n="$((10#${BASH_REMATCH[1]}))"
         case "${BASH_REMATCH[2]}" in
-            d) ;;
+            d | "") ;;
             w) n=$((n * 7)) ;;
             m) n=$((n * 30)) ;;
             y) n=$((n * 365)) ;;
@@ -102,6 +102,9 @@ info "Will extend primary + all subkeys by: $PERIOD  (→ $projected)"
 # Field 5 is the expiry. "Never" outlasts any date.
 shortened="$(secret_keys_stream | awk -F"$GPG_FS" -v fpr="$selected" -v new="$new_epoch" '
     $2 == fpr && new ~ /^[0-9]+$/ && ($5 == "" || $5 > new + 86400) { n++ } END { print n + 0 }')"
+if [[ -z "$new_epoch" && "$ASSUME_YES" == "true" && "${usage_allow_shorten:-false}" != "true" ]]; then
+    fail "Cannot tell when '$PERIOD' ends, so it might shorten the key. Use Nd/Nw/Nm/Ny or YYYY-MM-DD, or pass --allow-shorten"
+fi
 if ((shortened > 0)); then
     warn "$shortened of these would expire EARLIER than now"
     [[ "$ASSUME_YES" != "true" || "${usage_allow_shorten:-false}" == "true" ]] \

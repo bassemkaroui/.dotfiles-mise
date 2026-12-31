@@ -34,7 +34,7 @@ mise bootstrap dotfiles apply      # links config.nextcloud.toml (the doctor che
 mise run install:nextcloud-aio     # from a terminal: it asks for sudo once, for tailscale serve
 ```
 
-`mise bootstrap --yes` does the same, since the task is the last member of the bootstrap chain.
+`mise bootstrap --yes` does the same, since the task is part of the bootstrap chain.
 The task pulls the AIO image, starts the mastercontainer, runs
 `sudo tailscale serve --bg --yes http://127.0.0.1:11000`, and prints the checklist from
 `settings.toml` with your domain filled in:

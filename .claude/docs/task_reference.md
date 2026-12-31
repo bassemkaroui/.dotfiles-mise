@@ -54,7 +54,7 @@ so the list is unconditional.
 
 | # | Task | Owns |
 | --- | --- | --- |
-| 1 | `setup:custom-hookup` | clones/links the private companion repo, trusts the drop-in, removes it again if the live lint fails, tightens `~/.ssh/*` template sources to 0600 (`~/.ssh` itself is a core permissions entry now) |
+| 1 | `setup:custom-hookup` | clones the private companion repo, links its drop-in and its `config.<profile>.local.toml` files, trusts them, removes the links again if the live lint fails, tightens `~/.ssh/*` template sources to 0600 (`~/.ssh` itself is a core permissions entry now) |
 | 2 | `setup:repo-links` | links into `[bootstrap.repos]` clones (oh-my-tmux's `tmux.conf`, `fpp`) — these cannot be `[dotfiles]` entries |
 | 3 | `setup:repo-remotes` | the *secondary* remotes a `[bootstrap.repos]` entry cannot declare — it records only `origin`, so the nvim config's `upstream` (kickstart) is added here (`neovim`) |
 | 4 | `update:tmux-local` | folds upstream oh-my-tmux template changes into our `tmux.conf.local`; a conflict parks a `.merged` preview instead of breaking anything |
@@ -104,7 +104,7 @@ active, so running it inside a converge would change the chain's own inputs midw
 | `setup:cosmic-theme` | | menu |
 | `setup:cosmic-theme-clean` | | deletes cached themes |
 | `setup:repo-remotes` | `--fetch` | also chained. A newly added remote is always fetched; `--fetch` re-fetches one that already existed. A remote pointing somewhere else is left alone with the `remote set-url` command to adopt this repo's URL |
-| `update:repos` | `--check` | diagnoses every clone (dirty / conflict / diverged-from-`ref` — each of which fails `mise bootstrap` itself), then hands the ones with no `ref` to `mise bootstrap repos update --skip-dirty --yes` with explicit paths. `--check` adds `--dry-run` |
+| `update:repos` | `--check` | diagnoses every clone (dirty / conflict / diverged-from-`ref`; the first two fail a plain `mise bootstrap`, the third does unless the repo is `optional`), then hands the ones with no `ref` to `mise bootstrap repos update --skip-dirty --yes` with explicit paths. `--check` adds `--dry-run` |
 | `update:tmux-local` | `--check` | also chained |
 | `update:obsidian` | `--check` | installs a newer release; never installs from scratch |
 | `update:zen` | `--check` | same; Zen also self-updates, and the version is read from the install's own `application.ini` |

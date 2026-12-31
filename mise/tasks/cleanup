@@ -103,15 +103,16 @@ done
 #     unmounted volume, or at a companion clone that is merely not cloned yet,
 #     is a link the user wants back, not a leftover. Only the drop-in we
 #     create, and links into the companion directory, are ours; anything else
-#     is reported and left alone.
+#     is reported and left alone. Same rule for the companion's per-profile
+#     config.<profile>.local.toml links.
 CUSTOM_DIR="${DOTFILES_CUSTOM_MISE_DIR:-$HOME/.dotfiles-custom-mise}"
-for link in "$CONF"/conf.d/*; do
+for link in "$CONF"/conf.d/* "$CONF"/config.*.local.toml; do
     [[ -L "$link" && ! -e "$link" ]] || continue
     target="$(readlink "$link")"
     if [[ "$(basename "$link")" == "50-custom.toml" || "$target" == "$CUSTOM_DIR"/* ]]; then
         stale+=("$link")
     else
-        warn "Dangling conf.d drop-in not created by this repo, leaving it: $link -> $target"
+        warn "Dangling config link not created by this repo, leaving it: $link -> $target"
     fi
 done
 

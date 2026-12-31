@@ -72,21 +72,21 @@ Usually this means an entry points at something a later bootstrap step creates. 
 in `setup:repo-links`, where a missing clone is only a warning. `python3 scripts/lint-config.py`
 catches it before you push.
 
-### `failed to locate Git repository for ~/.dotfiles-mise/home/.claude/commands`
+### `failed to locate Git repository for ~/.dotfiles-mise/home/.git-template/hooks`
 
-The four `symlink-each` entries carry `manifest = "git"`, so mise resolves them with `git ls-files`
+The `symlink-each` entries (the companion's Claude directories included) carry `manifest = "git"`, so mise resolves them with `git ls-files`
 before applying anything. If that command fails, the *whole* apply aborts and nothing deploys —
 `~/.zshrc` included. Two causes:
 
 - **The repo is not a git work tree.** A tarball or a `cp` that dropped `.git`. Re-clone; the
   documented install path is `git clone`.
-- **`git` itself refuses to start.** Almost always a corrupt `~/.gitconfig`:
-  `fatal: bad config line 1 in file /home/<user>/.gitconfig`. Since `~/.gitconfig` is a symlink
-  into the repo, the damaged file is usually `home/.gitconfig` in the working tree — and git will
-  not run the command that fixes it until you take the broken config out of the picture:
+- **`git` itself refuses to start.** Almost always a corrupt config file, and git names it:
+  `fatal: bad config line 1 in file ...`. `~/.gitconfig` is machine-local: fix it by hand.
+  `~/.config/git/config` is a link into this repo, and git will not run the command that restores it
+  until you take the broken config out of the picture:
 
   ```bash
-  GIT_CONFIG_GLOBAL=/dev/null git -C ~/.dotfiles-mise checkout -- home/.gitconfig
+  GIT_CONFIG_GLOBAL=/dev/null git -C ~/.dotfiles-mise checkout -- home/.config/git/config
   mise bootstrap dotfiles apply
   ```
 
@@ -204,13 +204,20 @@ moving the offending file aside.
 
 ### `git config --global` wrote into the repo
 
-`~/.gitconfig` is a symlink into this repo, and `git config --global` follows symlinks. The
-`[include]` for `~/.gitconfig.identity` does not save you — includes redirect config *reads*,
-never *writes*. Identity goes in `~/.gitconfig.identity` (companion repo), signing in
-`~/.gitconfig.local`, and anything shared by every machine is an edit to `home/.gitconfig` that
-you commit.
+`~/.gitconfig` is missing, so git fell back to `~/.config/git/config`, which is a link into this
+repo. Move the new lines from `home/.config/git/config` into a new `~/.gitconfig`, then
+`git -C ~/.dotfiles-mise checkout -- home/.config/git/config`. Any `mise bootstrap dotfiles apply`
+re-creates an absent `~/.gitconfig`, and `mise doctor project` reports one that is missing or a link.
 
-To recover: `git -C ~/.dotfiles-mise checkout home/.gitconfig`.
+### `cannot pull with rebase: You have unstaged changes` on `home/.claude` or `home/.gitconfig`
+
+A machine from before 2026-12-31, where tools wrote into those files through their links. Both have
+moved; CUSTOM.md, *Claude Code*, has the steps.
+
+### Claude Code lost its settings after a pull
+
+`~/.claude/*` links point at files this repo no longer has: they moved to the companion on
+2026-12-31. Pull `~/.dotfiles-custom-mise` as well, then `mise run setup:custom-hookup`.
 
 ---
 
@@ -222,12 +229,12 @@ apt's package lists are stale or incomplete. Up to 2026.9.14 mise refreshed them
 there were none at all, and a freshly installed desktop's stale ones failed the whole packages
 step (behaviour #37). **2026.9.15 fixed it**: mise simulates the install first and runs
 `apt-get update` once if the simulation fails — measured in a container with the universe lists
-deleted. `install.sh` requires 9.15, so on this repo the error now means the package really is
+deleted. `install.sh` requires a newer one, so on this repo the error now means the package really is
 unavailable (a typo, a repo that is not configured, a release that dropped it) — or an older
 mise on `PATH`:
 
 ```bash
-mise --version            # ≥ 2026.9.15? `mise doctor project` checks this too
+mise --version            # ≥ 2026.12.22? `mise doctor project` checks this too
 apt-cache policy <pkg>    # is there a candidate at all?
 ```
 
@@ -289,8 +296,8 @@ Measured floors: `0.26.11 = 2.39`, `0.25.10 = 2.34`, `0.24.7 = 2.29`.
 ### `install.sh` refuses to run
 
 It checks four things and refuses rather than half-deploy: the clone must be at
-`~/.dotfiles-mise`, `~/.config` must be the default, an existing mise must be ≥ 2026.9.15 (older
-releases silently drop the `permissions` entries and `[doctor.checks]` rather than failing — it
+`~/.dotfiles-mise`, `~/.config` must be the default, an existing mise must be ≥ 2026.12.22 (older
+releases silently drop parts of the config or don't know `--skip-dirty` — it
 does not upgrade mise for you: `mise self-update`), and no `[dotfiles]` target or repo path may
 still resolve into an old stow deployment. The messages name the offending path.
 
@@ -407,6 +414,7 @@ Run everything twice. A `config.local.toml`-being-eaten bug was invisible on a s
 
 ```bash
 mise bootstrap status                  # packages, repos, dotfiles, shell, tools
+mise bootstrap dotfiles status --verbose  # applied entries too; without it they are only counted
 mise bootstrap dotfiles status --json  # per-entry state; `differs` is what the backup keys on
 mise bootstrap dotfiles diff           # current vs desired, per entry
 mise bootstrap repos status            # clone drift and dirty clones

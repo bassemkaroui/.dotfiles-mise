@@ -2,9 +2,19 @@
 """Print the `[dotfiles]` target keys declared in a mise config file.
 
 Used by install.sh and mise/tasks/setup/custom-hookup to decide what to back up
-BEFORE the companion repo's drop-in is applied for the first time.
+BEFORE an apply.
 
-Why this exists rather than `mise bootstrap dotfiles status --json`: the status view of a
+Two inputs: a config file (the companion's, on the run that first links it), or
+with --from-status the output of `mise bootstrap dotfiles status --json` on
+stdin, which prints only the entries that `differ`. Unusable JSON prints nothing
+and exits 0: that pass is best-effort and bootstrap reports the real problem.
+
+A `symlink-each` target is a directory that also holds the machine's own files
+(~/.claude/skills/synced, say), so the directory is never printed; the files its
+source would link into it are, since a real file in one of those places is the
+conflict.
+
+Why a config file rather than `mise bootstrap dotfiles status --json`: the status view of a
 drop-in that was created moments earlier proved unreliable — in repeated
 sandbox runs it omitted the new entries while the `mise bootstrap dotfiles apply` immediately
 afterwards honoured them. The entry that gets missed is the template-mode
@@ -31,6 +41,8 @@ not read it" must not look alike to a caller that is about to overwrite files:
     4  the file is missing or malformed
 """
 
+import json
+import os
 import sys
 
 try:
@@ -58,12 +70,44 @@ def is_permissions_only(value: object) -> bool:
     )
 
 
+def backup_paths(target: str, mode: object, source: object) -> list[str]:
+    """The paths an apply of this entry could collide with (see the module docstring)."""
+    if mode != "symlink-each":
+        return [target]
+    if not isinstance(source, str):
+        return []
+    root = os.path.expanduser(source)
+    return sorted(
+        os.path.join(target, os.path.relpath(os.path.join(base, name), root))
+        for base, _, names in os.walk(root)
+        for name in names
+    )
+
+
+def from_status() -> int:
+    try:
+        data = json.loads(sys.stdin.read())
+    except json.JSONDecodeError:
+        return 0
+    for f in (data.get("files") or []) if isinstance(data, dict) else []:
+        # Any mode that differs, except permissions-only: mise only chmods that
+        # one, and its target is a whole directory. Backing up a drifted ~/.ssh
+        # would move it aside, keys included.
+        if not isinstance(f, dict) or f.get("state") != "differs" or f.get("mode") == "permissions":
+            continue
+        if f.get("target"):
+            print("\n".join(backup_paths(f["target"], f.get("mode"), f.get("source"))))
+    return 0
+
+
 def main() -> int:
     args = sys.argv[1:]
+    if args == ["--from-status"]:
+        return from_status()
     with_source = "--with-source" in args
     args = [a for a in args if a != "--with-source"]
     if len(args) != 1:
-        print(f"usage: {sys.argv[0]} [--with-source] <config.toml>", file=sys.stderr)
+        print(f"usage: {sys.argv[0]} [--with-source] <config.toml> | --from-status", file=sys.stderr)
         return 4
     try:
         with open(args[0], "rb") as f:
@@ -77,11 +121,13 @@ def main() -> int:
     for target, value in entries.items():
         if is_permissions_only(value):
             continue
-        if not with_source:
-            print(target)
-            continue
         # mise accepts both the dict form and the `target = "source"` shorthand.
         source = value.get("source") if isinstance(value, dict) else value
+        if not with_source:
+            mode = value.get("mode") if isinstance(value, dict) else None
+            for path in backup_paths(target, mode, source):
+                print(path)
+            continue
         print(f"{target}\t{source}" if isinstance(source, str) else f"{target}\t")
     return 0
 

@@ -1,7 +1,7 @@
 # .dotfiles-mise
 
 Declarative dotfiles + machine setup built on [mise bootstrap](https://mise.jdx.dev/bootstrap.html)
-(mise ≥ 2026.9.15). Successor to the Stow-based [.dotfiles](https://github.com/bassemkaroui/.dotfiles)
+(mise ≥ 2026.12.22). Successor to the Stow-based [.dotfiles](https://github.com/bassemkaroui/.dotfiles)
 repo — see [MIGRATION.md](MIGRATION.md) for the capability map and cutover checklist.
 
 Targets **Ubuntu 24.04+ / glibc ≥ 2.39**, Debian-family (Ubuntu/Pop!_OS/Mint). Packages
@@ -29,7 +29,7 @@ otherwise rather than half-deploy.
 `install.sh` does, in order:
 
 1. Installs mise if missing (`curl https://mise.run | sh`), and refuses an existing one older
-   than 2026.9.15 — older releases silently ignore parts of this config instead of failing.
+   than 2026.12.22 — older releases silently ignore parts of this config instead of failing.
    It does not upgrade mise for you: `mise self-update`, then re-run.
 2. Passes on a GitHub token if one is at hand (`$MISE_GITHUB_TOKEN` → `$GITHUB_TOKEN` →
    `$GH_TOKEN` → `gh auth token`). None is needed: since mise 2026.9.14 GitHub release lookups
@@ -70,7 +70,7 @@ env = ["graphical", "cosmic", "ai", "dev", "yazi", "neovim", "media", "laptop"]
 | `gnome` | GNOME Shell extensions + `dconf` (implies `graphical`). The two vendored GTK themes were dropped when this repo went public — install them from upstream |
 | `cosmic` | ddcutil/i2c udev rule, group and membership; theme picker via `mise run setup:cosmic-theme` (implies `graphical`) |
 | `ai` | claude + sandbox-runtime |
-| `claude2` | a second Claude Code config directory, `~/.claude-2`, linked to the same `home/.claude/` sources as `~/.claude` — one place to edit settings, commands, skills and agents; two logins. Run the second account with `claude2` (a `.zshrc` wrapper for `CLAUDE_CONFIG_DIR=~/.claude-2 claude`). Credentials, history and per-account synced skills stay separate |
+| `claude2` | a second Claude Code config directory, `~/.claude-2`, for a second login: run it with `claude2` (a `.zshrc` wrapper for `CLAUDE_CONFIG_DIR=~/.claude-2 claude`). Its files come from the private companion repo ([CUSTOM.md](CUSTOM.md)); without one this profile deploys nothing |
 | `dev` | uv, corepack, pre-commit, doppler |
 | `yazi` | yazi + rich preview stack |
 | `neovim` | neovim + tree-sitter + personal nvim config |
@@ -182,7 +182,7 @@ Rules the companion repo must follow — the first is the one that bites:
   absolute paths cannot follow the clone somewhere else. `$DOTFILES_CUSTOM_MISE_DIR` changes
   where the task *looks*, not what the sources say.
 
-This repo already leaves room for the usual private pieces: `~/.gitconfig` ends with
+This repo already leaves room for the usual private pieces: `~/.config/git/config` ends with
 `[include]`s for `~/.gitconfig.identity` and `~/.gitconfig.local`, and
 `templates/ssh_config.tmpl.example` shows how a companion repo does per-machine variants
 with template mode.
@@ -194,14 +194,13 @@ with template mode.
   directory, group, user or service — may be declared in two config files.
   `scripts/lint-config.py` fails the build otherwise.
 - **Hooks are unconditional.** `$MISE_ENV` does not reach `[bootstrap.hooks]` (verified) —
-  profile-gated logic lives in tasks, which do see it.
-- **Never run `git config --global …` on these machines.** `~/.gitconfig` is a symlink
-  into this (public) repo, and `git config --global` follows the symlink and writes into
-  the repo working tree — the `[include]` for `~/.gitconfig.identity` does not save you,
-  because includes redirect config *reads*, never *writes*. Set identity in
-  `~/.gitconfig.identity` (companion repo) and signing in `~/.gitconfig.local`; to change
-  something shared by every machine, edit `home/.gitconfig` and commit it. There is a
-  warning banner at the top of that file spelling this out.
+  profile-gated logic lives in tasks, which do see it. (2026.12.22 passes it to `pre-dotfiles`;
+  the rule stays.)
+- **Tools may not write into this repo through git config.** Shared settings live in
+  `home/.config/git/config`, linked at `~/.config/git/config`. `~/.gitconfig` is a plain
+  machine-local file, created once, and that is where `git config --global`, `gh`, `glab` and
+  `git lfs install` write. Keep it: without it, `--global` writes through the link into this
+  public repo (`mise doctor project` checks). Its values win over the shared ones.
 - **Sensitive dirs are never whole-dir symlinks** (`~/.gnupg`, `~/.config/gh`, `~/.claude`,
   `~/.ssh`) so live tokens/keys can't land in the repo tree. `~/.gnupg` and `~/.ssh` get their
   0700 from permissions-only `[dotfiles]` entries, so a drifted mode shows in

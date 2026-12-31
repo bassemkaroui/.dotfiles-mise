@@ -9,21 +9,16 @@
 # include whose file does not exist, so a machine without either still gets a
 # working git — it just won't know who you are until you supply one.
 #
-# ┌─ DO NOT run `git config --global …` on these machines ──────────────────────┐
-# │ This file is deployed as a SYMLINK, and `git config --global` follows the   │
-# │ symlink: git rewrites the file it points at, which is THIS file inside the  │
-# │ (public) repo working tree — the link survives, the repo file changes       │
-# │ (verified). So `git config --global user.email …`, and anything that writes │
-# │ global config for you (`gh auth login`, `git lfs install`), would leave     │
-# │ your value as an uncommitted change in a public repo.                       │
-# │                                                                             │
-# │ An [include] does NOT save you: includes redirect READS, never WRITES —     │
-# │ `--global` always targets ~/.gitconfig itself, not ~/.gitconfig.identity.   │
-# │                                                                             │
-# │ Set identity in ~/.gitconfig.identity (companion repo) and signing in       │
-# │ ~/.gitconfig.local instead; both are included below and neither is public.  │
-# │ To change something SHARED by every machine, edit this file and commit it.  │
-# └─────────────────────────────────────────────────────────────────────────────┘
+# Deployed as a symlink at ~/.config/git/config. git reads that file AND
+# ~/.gitconfig, and `git config --global` (so also `glab auth login`, `gh auth
+# setup-git`, `git lfs install`) writes ~/.gitconfig as long as it exists. That
+# one is a plain machine-local file the bootstrap creates once, so tools can no
+# longer write into this public repo. ~/.gitconfig is read second: its values
+# win over these.
+#
+# KEEP ~/.gitconfig: without it, --global falls back to THIS file and writes
+# through the link (measured). `mise doctor project` checks it.
+# To change something SHARED by every machine, edit this file and commit it.
 
 [pull]
 	rebase = true

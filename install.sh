@@ -52,17 +52,15 @@ if ! command -v mise &>/dev/null && [[ ! -x "$HOME/.local/bin/mise" ]]; then
 fi
 export PATH="$HOME/.local/bin:$PATH"
 
-# An EXISTING mise is kept as it is, so check it is new enough. The config
-# leans on 2026.9.x keys that an older mise does not reject but silently drops:
-# `permissions` entries (9.13) read as sourceless dotfiles whose source is
-# missing — ignored, so ~/.ssh and ~/.gnupg modes go unmanaged — and
-# `[doctor.checks]` (9.6) simply never run; setup:profiles also calls `mise
-# bootstrap unapply` (9.13), and step 2's no-token default assumes the
-# mise-versions routing of 9.14. 9.15 adds the apt install simulation that
-# refreshes stale package lists by itself. Not upgraded for you: replacing the
-# binary is the user's call (and impossible for a package-manager install).
+# An EXISTING mise is kept as it is, so check it is new enough. An older one does
+# not reject what it does not know, it silently drops it or aborts mid-run:
+# `optional` repos (12.4), `--skip-dirty`, which step 7 passes, doctor `depends`
+# (12.21), and `permissions` entries (9.13), without which ~/.ssh and ~/.gnupg
+# modes go unmanaged. 12.22 is the release all of it was measured on. Not
+# upgraded for you: replacing the binary is the user's call (and impossible for
+# a package-manager install).
 # Keep in step with the `mise-version` check in mise/config.toml.
-MISE_MIN_VERSION="2026.9.15"
+MISE_MIN_VERSION="2026.12.22"
 mise_version="$(mise --version 2>/dev/null | cut -d' ' -f1)"
 if [[ -z "$mise_version" ||
     "$(printf '%s\n' "$MISE_MIN_VERSION" "$mise_version" | sort -V | head -n1)" != "$MISE_MIN_VERSION" ]]; then
@@ -337,6 +335,17 @@ if [[ -f "$CUSTOM_CONF" ]]; then
         LINKED_DROPIN="$DROPIN"
         ok "Linked the companion repo: $DROPIN -> $CUSTOM_CONF"
     fi
+    # Its per-profile files; setup:custom-hookup explains the naming.
+    for f in "$CUSTOM_DIR"/mise/config.*.local.toml; do
+        [[ -f "$f" ]] || continue
+        dst="$CONF/$(basename "$f")"
+        if [[ -e "$dst" && ! -L "$dst" ]]; then
+            warn "$dst is a real file, not a link — leaving it alone"
+        elif [[ "$(readlink "$dst" 2>/dev/null || true)" != "$f" ]]; then
+            ln -sfn "$f" "$dst"
+            ok "Linked the companion repo: $dst -> $f"
+        fi
+    done
 
     # The backup itself is DEFERRED to backup_companion_targets(), called after
     # guard_old_repo further down. Doing it here moved files before that guard
@@ -582,39 +591,11 @@ backup_conflicts() {
     command -v python3 &>/dev/null || return 0
     # `|| true`: a status failure must not kill the script via pipefail — the
     # backup pass is best-effort, and bootstrap below reports the real problem.
+    # Every mode counts, not just symlink: template mode overwrites a real file
+    # with no error and no backup. The script holds the two exceptions
+    # (permissions-only entries, symlink-each directories).
     { mise bootstrap dotfiles status --json 2>/dev/null || true; } \
-        | python3 -c '
-import json, sys
-raw = sys.stdin.read().strip()
-if not raw:
-    # mise refused to report (e.g. an untrusted or broken config): skip the
-    # backup pass rather than crashing — bootstrap will surface the real error.
-    sys.exit(0)
-try:
-    data = json.loads(raw)
-except json.JSONDecodeError:
-    sys.exit(0)
-# This pipeline runs in the FOREGROUND under `set -euo pipefail`, so an
-# exception would abort install.sh mid-backup. Guard the shape.
-if not isinstance(data, dict):
-    sys.exit(0)
-for f in data.get("files", []):
-    if not isinstance(f, dict):
-        continue
-    # Any mode, not just symlink. A template-mode entry OVERWRITES a
-    # pre-existing real file silently — no error, no backup (verified
-    # 2026-07-20 against ~/.ssh/config) — where symlink mode at least
-    # refuses. Backing up every differing target is the only defence.
-    #
-    # Except a permissions-only entry (mise 2026.9.13): a drifted mode reports
-    # `differs` too, but mise only chmods it — nothing is overwritten — and the
-    # target is a whole directory. `"~/.ssh" = { permissions = "0700" }` at
-    # 0775 would otherwise move ~/.ssh, keys and all, to ~/.ssh.pre-mise.bak.
-    if f.get("mode") == "permissions":
-        continue
-    if f.get("state") == "differs" and f.get("target"):
-        print(f["target"])
-' \
+        | { python3 "$REPO/scripts/dotfiles-targets.py" --from-status || true; } \
         | while IFS= read -r target; do
             expanded="${target/#\~/$HOME}"
             [[ -e "$expanded" && ! -L "$expanded" ]] || continue
@@ -663,14 +644,13 @@ backup_companion_targets
 backup_conflicts
 
 # ── 7b. Repo health ───────────────────────────────────────────────────────────
-# `mise bootstrap` exits 1 at its repos step (step 2 of 11) if ANY declared
-# clone is dirty, and then never reaches dotfiles, tools or the imperative tail
-# (verified 2026-07-21: one untracked, non-gitignored file is enough —
-# `mise ERROR repos: ~/x has local changes`). This is easy to hit in practice:
-# oh-my-zsh creates ~/.oh-my-zsh/completions/, and generated `_tool` completion
-# files land inside the plugin clones — both are true on the author's laptop
-# right now. mise's own message names one path and offers no remedy, so
-# diagnose it here rather than half-configuring the machine.
+# Two states stop `mise bootstrap` at its repos step, before dotfiles, tools and
+# the imperative tail. `dirty` (one untracked, non-ignored file is enough, and
+# generated `_tool` completions land in the plugin clones all the time) is
+# skipped with --skip-dirty below, so it only needs naming here. `conflict` — the
+# path is not a clone of the configured URL — is fatal even with --skip-dirty and
+# `optional` (measured on 2026.12.22), so diagnose it rather than half-configure
+# the machine.
 guard_repo_health() {
     command -v python3 &>/dev/null || return 0
     local rows=() row path state
@@ -690,22 +670,21 @@ for r in data.get("repos", []):
         print("%s|%s" % (r.get("state"), r.get("path")))
 '
     )
-    ((${#rows[@]})) || return 0
-    warn "These [bootstrap.repos] clones would abort the bootstrap at its repos step:"
-    for row in "${rows[@]}"; do
+    local blocked=0
+    for row in ${rows[@]+"${rows[@]}"}; do
         state="${row%%|*}"
         path="${row#*|}"
-        warn "    [$state] $path"
+        if [[ "$state" == conflict ]]; then
+            warn "$path is not a clone of the URL this config declares"
+            blocked=1
+        else
+            warn "$path has local changes — it will be skipped, not updated"
+            warn "    look: git -C $path status    generated files: add them to $path/.git/info/exclude"
+        fi
     done
-    die "Clean them first: mise refuses to touch a repo with local changes, and that
-      failure aborts everything after it (dotfiles, tools, the whole task chain).
-        git -C <path> status                             # what is it?
-        git -C <path> clean -nd                          # dry-run; drop -n to delete
-        printf '<name>\\n' >> <path>/.git/info/exclude    # if it is generated
-      The last is the right answer for generated completions: mise treats a
-      gitignored file as clean (verified), and .git/info/exclude is local to the
-      clone, so it needs no upstream change. \`mise run update:repos\` reports the
-      same set later on."
+    ((blocked == 0)) || die "Move the path(s) above aside, then re-run: mise stops there, and nothing
+      after it runs (dotfiles, tools, the whole task chain).
+      Compare: git -C <path> remote -v    and    mise bootstrap repos status"
 }
 guard_repo_health
 
@@ -724,7 +703,7 @@ guard_repo_health
 # by-hand fix for a re-run.
 
 info "Running mise bootstrap..."
-mise bootstrap "${YES[@]}"
+mise bootstrap "${YES[@]}" --skip-dirty
 
 echo
 ok "Done. Day-to-day from any directory:"

@@ -16,6 +16,7 @@ source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../lib/profile.sh"
 #
 #   ~/.dotfiles-custom-mise/
 #   ├── mise/config.custom.toml   [dotfiles] entries, explicit absolute sources
+#   ├── mise/config.<profile>.local.toml   the same, only with that profile
 #   ├── home/                     the private files those entries point at
 #   └── templates/                *.tmpl for template-mode entries
 #
@@ -33,6 +34,28 @@ source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../lib/profile.sh"
 CUSTOM_DIR="${DOTFILES_CUSTOM_MISE_DIR:-$HOME/.dotfiles-custom-mise}"
 DROPIN="$CONF/conf.d/50-custom.toml"
 SOURCE_CONF="$CUSTOM_DIR/mise/config.custom.toml"
+
+# The companion's per-profile files, linked next to miserc.toml under their own
+# names: mise loads config.<profile>.local.toml only while <profile> is selected,
+# and `mise bootstrap unapply <profile>` removes what one deployed. A dotted
+# conf.d name does neither, and entry `variants` do not unapply (all measured on
+# 2026.12.22). install.sh step 4b makes the same links.
+PROFILE_LINKS=()
+link_profile_configs() {
+    local src dst
+    for src in "$CUSTOM_DIR"/mise/config.*.local.toml; do
+        [[ -f "$src" ]] || continue
+        dst="$CONF/$(basename "$src")"
+        if [[ -e "$dst" && ! -L "$dst" ]]; then
+            warn "$dst is a real file, not our symlink — leaving it alone"
+            continue
+        fi
+        PROFILE_LINKS+=("$dst")
+        [[ "$(readlink "$dst" 2>/dev/null || true)" == "$src" ]] && continue
+        ln -sfn "$src" "$dst"
+        ok_changed "Linked $dst → $src"
+    done
+}
 
 # ─── Clone it, so a fresh machine needs no manual git clone ───────────────────
 #
@@ -133,7 +156,10 @@ fi
 # explicit `mise trust --ignore` hides it. The call stays because it costs
 # nothing and the old behaviour cost a whole companion. install.sh trusts every
 # conf.d file in its step 6; this task runs long after that loop.
-mise trust "$DROPIN" >/dev/null 2>&1 || warn "Could not \`mise trust\` $DROPIN"
+link_profile_configs
+for f in "$DROPIN" ${PROFILE_LINKS[@]+"${PROFILE_LINKS[@]}"}; do
+    mise trust "$f" >/dev/null 2>&1 || warn "Could not \`mise trust\` $f"
+done
 
 # ─── Validate BEFORE applying ─────────────────────────────────────────────────
 # The drop-in is now loadable by every mise command on this machine, and two of
@@ -149,8 +175,8 @@ if have python3 && [[ -f "$REPO/scripts/lint-config.py" ]]; then
         0) ok "Companion config passed the live lint" ;;
         2) warn "Live lint unavailable on this python — proceeding unchecked" ;;
         *)
-            rm -f "$DROPIN"
-            warn "Companion config FAILED the live lint (see above) — link removed."
+            rm -f "$DROPIN" ${PROFILE_LINKS[@]+"${PROFILE_LINKS[@]}"}
+            warn "Companion config FAILED the live lint (see above) — links removed."
             warn "Nothing was applied; the rest of this machine is unaffected."
             warn "Fix $SOURCE_CONF, then: mise run setup:custom-hookup"
             exit 0
@@ -207,32 +233,18 @@ backup_declared_targets() {
     done <<<"$targets"
 }
 
+# The per-profile files' entries go through here too: a declared-targets pass
+# would move ~/.claude-2 files aside even where claude2 is not selected.
+#
 # On later runs the targets are already deployed, so a blanket backup would
 # archive the rendered file again on every bootstrap. Fall back to mise's own
 # drift detection there.
 backup_differing() {
     have python3 || return 0
     { mise bootstrap dotfiles status --json 2>/dev/null || true; } \
-        | python3 -c '
-import json, sys
-raw = sys.stdin.read().strip()
-if not raw:
-    sys.exit(0)
-try:
-    data = json.loads(raw)
-except json.JSONDecodeError:
-    sys.exit(0)
-for f in data.get("files", []):
-    # A permissions-only entry reports a drifted mode as `differs`, but mise
-    # only chmods it, and its target is a directory: backing up the core
-    # "~/.ssh" entry would move ~/.ssh, keys included, out of the way.
-    if f.get("mode") == "permissions":
-        continue
-    if f.get("state") == "differs":
-        print(f["target"])
-' \
+        | { python3 "$REPO/scripts/dotfiles-targets.py" --from-status || true; } \
         | while IFS= read -r target; do
-            back_up "$target"
+            [[ -z "$target" ]] || back_up "$target"
         done
 }
 
@@ -250,9 +262,8 @@ if [[ "$FIRST_LINK" == true ]]; then
         warn "Install python3 (>= 3.11, or python3-tomli), then: mise run setup:custom-hookup"
         exit 0
     fi
-else
-    backup_differing
 fi
+backup_differing
 
 # Template mode gives the rendered file the SOURCE's permissions — and git does
 # not carry them: it records only the executable bit, so a template committed as

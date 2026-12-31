@@ -41,6 +41,7 @@ Working document. Cutover checklist at the bottom is the only part end users nee
 | ~~`~/.dotfiles-custom` + `setup:custom-dotfiles`~~ ✅ | companion repo v2 (`~/.dotfiles-custom-mise`): data only, one `conf.d/50-custom.toml` drop-in — see [CUSTOM.md](CUSTOM.md) |
 | ~~git config: aliases, delta, lfs, credential helpers, `.git-completion.bash`, `.git-prompt.sh`, `.git-template/`~~ ✅ | **moved out of the custom repo** into `home/` — none of it is private |
 | ~~git identity (`user.name`/`user.email`)~~ ✅ | companion repo → `~/.gitconfig.identity`, pulled in by an `[include]` |
+| ~~Claude Code config (`home/.claude/`, `claude2`)~~ ✅ | companion repo since 2026-12-31 (CUSTOM.md has the pull order) |
 | ~~`setup:git-signing` data (`~/.gitconfig.local.example`)~~ ✅ | stays in the companion repo (privacy) |
 | Public-mirror sanitize workflow | TBD (ask user) |
 
@@ -119,7 +120,7 @@ Working document. Cutover checklist at the bottom is the only part end users nee
   repo (first run only), so `install.sh` trusts each of them individually — trusting the
   directory is not enough.
 - Sibling-config precedence inconsistent → one-key-one-file rule + `scripts/lint-config.py`.
-- `$MISE_ENV` invisible to hooks → all profile gating happens in tasks.
+- `$MISE_ENV` invisible to hooks (2026.12.22 shows it to `pre-dotfiles`) → all profile gating happens in tasks.
 - `--force-dotfiles` replaces without backup → cutover always unstows via the old repo first.
   `install.sh` additionally *refuses to run* while any `[dotfiles]` target or
   `[bootstrap.repos]` path still resolves into `~/.dotfiles` **or `~/.dotfiles-custom`**
@@ -146,19 +147,11 @@ Working document. Cutover checklist at the bottom is the only part end users nee
   `~/.gnupg` and `~/.ssh` to 0700 in the same apply that creates them, and report drift in
   `mise bootstrap status`. (Until 2026-09 a `pre-dotfiles` chmod hook plus a
   `[bootstrap.directories]` pair did this between them.)
-- **`git config --global` writes THROUGH a symlink.** git resolves a symlinked
-  `~/.gitconfig` and rewrites its target: the link survives, the repo file changes
-  (verified). With this repo public, one `git config --global user.email`, `gh auth login`
-  or `git lfs install` puts a value in a tracked file. `~/.gitconfig` is kept as a
-  **symlink** (single source of truth) and the hazard is handled by a rule instead of the
-  mode: **do not `git config --global` on these machines** — set identity in
-  `~/.gitconfig.identity` and signing in `~/.gitconfig.local` (both included, both
-  private/gitignored), and edit `home/.gitconfig` + commit for anything shared. The
-  `[include]` does NOT redirect the write — includes affect reads, not writes. A banner at
-  the top of `home/.gitconfig` states this, and CI asserts the banner is present and that
-  the write really does reach the repo (so the warning can't go stale). `mode = "copy"`
-  would have prevented the write mechanically but silently reverts any local
-  `git config --global` on the next apply, which was judged the worse surprise.
+- **`git config --global` writes THROUGH a symlink.** git rewrites the link's target, so with
+  `~/.gitconfig` linked into this public repo, `glab auth login` once left a credential helper in a
+  tracked file. Since 2026-12 the shared half is `~/.config/git/config` and `~/.gitconfig` is a
+  machine-local file created once (`create_if_missing`), which is where `--global` writes. A
+  `pre-dotfiles` hook removes the old link; CI asserts that a `--global` write leaves the repo clean.
 - **`mode = "template"` overwrites a pre-existing real file silently** — no error, no backup,
   where `mode = "symlink"` refuses. `install.sh` therefore backs up every *differing* target, not
   just symlink-mode ones, and additionally backs up every target the companion repo declares before

@@ -455,6 +455,8 @@ def check_repo_sources(rel: str, data: dict, problems: list[str], live: bool = F
                 )
                 continue
         else:
+            if isinstance(value, dict) and "content" in value:
+                continue  # inline content: there is no source to find
             # Sourceless entries mirror the home-relative target under
             # dotfiles.root. Targets outside $HOME must declare a source
             # (dotfiles.md), so there is nothing to resolve for them.

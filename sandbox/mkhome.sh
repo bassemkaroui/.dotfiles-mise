@@ -7,11 +7,10 @@
 # real repo (through $HOME/.dotfiles-mise, itself a symlink to it), so a plain
 # redirect writes STRAIGHT INTO THE WORKING TREE —
 #
-#   echo drift > "$SANDBOX/home/.gitconfig"    # clobbers repo home/.gitconfig
+#   echo drift > "$SANDBOX/home/.zshrc"    # clobbers repo home/.zshrc
 #
-# — which is the same footgun as `git config --global` on a symlinked
-# ~/.gitconfig, and it cost a `git checkout -- home/.gitconfig` to undo (with
-# GIT_CONFIG_GLOBAL=/dev/null, because git itself would no longer start). To
+# — and doing it to the git config stops git itself, so undoing it needs
+# GIT_CONFIG_GLOBAL=/dev/null git checkout -- home/.config/git/config. To
 # simulate drift, `rm` the link and let it dangle, or write to a target this
 # repo does not manage.
 #

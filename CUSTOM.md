@@ -1,7 +1,8 @@
 # The companion repo — private config that must not live here
 
 This repo is meant to be shareable. Some configuration is not: git identity, ssh
-host names and ports, work tooling, a machine's extension manifest. Those live in
+host names and ports, work tooling, a machine's extension manifest, Claude Code's
+configuration. Those live in
 a second, private repo that this one *loads* but never contains.
 
 The companion is **data, not a program**. It ships no installer, no tasks and no
@@ -11,6 +12,7 @@ and which may also carry plain settings as `[env]`.
 ```
 ~/.dotfiles-custom-mise/
 ├── mise/config.custom.toml   # [dotfiles] entries (explicit absolute sources), [env] settings
+├── mise/config.<profile>.local.toml   # optional: entries for one profile only
 ├── home/                     # the private files those entries point at
 └── templates/                # *.tmpl sources for template-mode entries
 ```
@@ -72,12 +74,11 @@ No `[tools]`, `[bootstrap.*]` or `[tasks]` in the companion: those belong here,
 where they are linted and reviewed. `[env]` is fine, since it is data. Its keys are
 collision-linted like everything else, so a variable is declared in one file only.
 
-It may **not** deploy anything under `~/.config/mise/`, not even a
-`config.<profile>.local.toml` that mise would gate by itself. `lint-config.py
+It may **not** declare a `[dotfiles]` target under `~/.config/mise/`. `lint-config.py
 --live` reserves every `~/.config/mise/**` target for this repo's `config.toml`
 (self-management), and `setup:custom-hookup` answers a violation by unlinking the
-whole drop-in (it happened, 2026-09-28). A value only some machines should get is
-a condition in the `[env]` value instead; see *Device variants*.
+whole drop-in (it happened, 2026-09-28). Per-profile files are linked there by
+`install.sh` and the task instead; see the next section.
 
 One exception is worth knowing about but is **not** taken today: `[bootstrap.users]`
 needs a literal user name (mise rejects `[bootstrap.users."{{ env.USER }}"]`), so
@@ -87,6 +88,43 @@ membership or login shell. It stays in `setup:cosmic` and
 fails closed: on a machine where the membership is genuinely missing — the only
 machine where the declaration would do anything — an unattended run would abort
 before packages, dotfiles and tools. See `.claude/docs/mise_behaviours.md` 32.
+
+## Entries for one profile only
+
+Put them in `mise/config.<profile>.local.toml`, next to `config.custom.toml`.
+Both entry points link it to `~/.config/mise/` under the same name; mise loads it
+only while the profile is selected, and `mise bootstrap unapply <profile>` (which
+`setup:profiles` offers) removes what it deployed. The four rules apply to it too.
+
+Two alternatives were measured on 2026.12.22 and don't work: a dotted
+`conf.d/50-custom.<profile>.toml` loads on every machine, and an entry with
+`variants` is gated but `unapply` finds nothing to remove.
+
+## Claude Code
+
+`~/.claude/*` is declared in `config.custom.toml` and `~/.claude-2/*` in
+`config.claude2.local.toml`, from the same `home/.claude/` files. Claude Code writes
+`settings.json` through the link, so what you change in the app shows up as a diff
+in the companion, private, to commit when you like. `commands/`, `skills/` and
+`agents/` are `symlink-each` with `manifest = "git"`: `git add` a new file or it does
+not deploy.
+
+They were in the public repo until 2026-12-31. On a machine set up before that,
+update mise (`mise self-update`) first. Claude Code and `glab` have probably written into the
+old public files there, and `git pull` refuses while they have local changes:
+
+```bash
+cd ~/.dotfiles-mise
+git diff -- home/.claude home/.gitconfig          # note anything worth keeping
+git checkout -- home/.claude home/.gitconfig      # discards it here
+```
+
+Then pull **both** repos and run `mise bootstrap --yes`. Carry what you noted into the
+companion's `home/.claude/` or the new `~/.gitconfig`; every machine now shares the
+companion's Claude settings. With only the
+public one pulled, the Claude links dangle until the companion follows. With only
+the companion pulled, the live lint reports a collision and unlinks it until the
+public repo follows. Neither loses data (all three orders measured).
 
 ## Adding a file
 
@@ -171,11 +209,11 @@ Where the condition does not match, the variable is set to **`""`, not unset**
 > --live` reports. Never declare a permissions-only `"~/.ssh"` here: this repo
 > owns that key.
 
-## Your git identity goes here, not in `git config --global`
+## Your git identity goes here
 
 Name and email live in `~/.gitconfig.identity` — a file this companion repo
 owns and deploys — pulled into your config by an `[include]` at the end of the
-main repo's `~/.gitconfig`. Set them by editing that file:
+main repo's `~/.config/git/config`. Set them by editing that file:
 
 ```toml
 # ~/.dotfiles-custom-mise/home/.gitconfig.identity
@@ -186,17 +224,14 @@ main repo's `~/.gitconfig`. Set them by editing that file:
 
 then `mise run setup:custom-hookup` (or just `mise bootstrap dotfiles apply`).
 
-**Do not use `git config --global user.email …` on these machines.** The main
-repo's `~/.gitconfig` is deployed as a symlink, and `git config --global`
-follows the symlink and writes into the (public) repo working tree — the
-`[include]` does *not* redirect that write, because includes affect only how
-git *reads* config, never where it *writes* (`--global` always targets
-`~/.gitconfig` itself). Keeping identity in `~/.gitconfig.identity` sidesteps
-the whole problem: it never touches the public file. Signing config works the
-same way through `~/.gitconfig.local` (written by `setup:git-signing`).
+`git config --global` writes `~/.gitconfig`, a machine-local file that git reads
+**after** the shared config, so a `user.email` set there overrides this one on that
+machine. Signing config works the same way as identity, through `~/.gitconfig.local`
+(written by `setup:git-signing`).
 
 ## If you don't have a companion repo
 
-Nothing to do. Every machine works without one: `~/.gitconfig` ends with
+Nothing to do. Every machine works without one: `~/.config/git/config` ends with
 `[include]`s that git ignores when the files are absent, and
-`setup:custom-hookup` prints one line and exits 0.
+`setup:custom-hookup` prints one line and exits 0. Claude Code is then yours to
+configure by hand, and the `claude2` profile deploys nothing.

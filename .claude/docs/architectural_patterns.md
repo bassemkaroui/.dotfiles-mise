@@ -206,21 +206,24 @@ fresh machine's first bootstrap at step 7, before Docker exists (behaviour 45), 
 | `copy` | files a tool rewrites in place | replaces |
 | `template` | per-machine variants | **destroys a pre-existing real file, silently** |
 
-The seven `symlink-each` entries (`~/.claude/{commands,skills,agents}`, their `~/.claude-2`
-twins from the `claude2` profile, `~/.git-template/hooks`) add `manifest = "git"`: mise walks `git ls-files` in the source instead
-of the filesystem, so the repo's index — and behind it `.gitignore` — decides what deploys.
-Untracked files under `home/.claude/` are then neither committed nor deployed, which is the
-`/home/.claude/*` ignore block's defense-in-depth applied to the deploy side, and the `.gitkeep`
-in each empty directory is what keeps the source directory existing at all. The price is that
-`git ls-files` becomes a hard dependency of the **whole** apply: no `.git`, or a `~/.gitconfig`
-git refuses to parse, and nothing deploys — see behaviour #34 and troubleshooting.
+The `symlink-each` entries (`~/.git-template/hooks` here; `~/.claude/{commands,skills,agents}` and
+their `~/.claude-2` twins in the companion) add `manifest = "git"`: mise walks `git ls-files` in the
+source instead of the filesystem, so that repo's index, and behind it `.gitignore`, decides what
+deploys. An untracked file is neither committed nor deployed, and a `.gitkeep` keeps an empty source
+directory existing. The price is that `git ls-files` becomes a hard dependency of the **whole**
+apply: no `.git`, or a git config git refuses to parse, and nothing deploys — see behaviour #34 and
+troubleshooting.
 
-One source can feed several targets. A sourceless entry mirrors its *own* target path under
-`dotfiles.root`, so a second deployment of the same file needs an explicit `source` — absolute,
-`~/.dotfiles-mise/home/...`, because a relative one resolves against `~/.config/mise/` (behaviour
-#11). The `claude2` profile is the pattern in use: eight `~/.claude-2/*` entries pointing at the
-same `home/.claude/` files core links into `~/.claude`, so one edit reaches both Claude Code
-config directories and `mise bootstrap unapply claude2` removes the second set alone.
+One source can feed several targets: a sourceless entry mirrors its *own* target path, so the second
+deployment needs an explicit absolute `source`. The `claude2` profile does this in the companion's
+`config.claude2.local.toml`, so one edit reaches both Claude Code directories and
+`mise bootstrap unapply claude2` removes the second set alone.
+
+**Git config is two files** because git reads both: `~/.config/git/config` is the shared half, a link
+into this repo, and `~/.gitconfig` is a real machine-local file (`create_if_missing`). `--global`
+writes the second while it exists, and falls back to the first — through the link, into this public
+repo — when it does not (measured). Hence the seeding, the `gitconfig-local` doctor check, and the
+`pre-dotfiles` hook that removes the link `~/.gitconfig` was until 2026-12.
 
 Template mode is the single most dangerous thing in the repo: it replaces the target with no error
 and no backup. `install.sh` moves conflicting real targets aside to `<file>.pre-mise.bak` before
@@ -251,8 +254,9 @@ warns on every apply when it is absent.
 The trap they bring: a drifted mode reports `state: differs`, the very state `install.sh` and
 `setup:custom-hookup` back up by moving the target aside. Both skip `mode: "permissions"`, and
 `scripts/dotfiles-targets.py` never lists such an entry — otherwise a 0775 `~/.ssh` would be
-moved to `~/.ssh.pre-mise.bak`, keys and all. Anything new that acts on `differs` must do the
-same; CI plants a 0775 `~/.ssh` to hold that line.
+moved to `~/.ssh.pre-mise.bak`, keys and all. A `symlink-each` directory is the same trap: it holds the machine's own files
+(`~/.claude/skills/synced`), so only the individual files that collide are moved. Both rules live in
+`scripts/dotfiles-targets.py`; anything new that acts on `differs` must go through it; CI plants a 0775 `~/.ssh` to hold that line.
 
 ---
 
@@ -335,11 +339,13 @@ Its contract (full version in `CUSTOM.md`):
 - its sources must exist whenever its config file does, since a missing explicit source aborts
   the entire apply — this repo's files included
 - it must live at `~/.dotfiles-custom-mise`, because `[dotfiles].source` is not templated
-- it may carry settings as `[env]`, but never a target under `~/.config/mise/`, which only this
-  repo's `config.toml` manages. A per-profile value is a `mise_env` condition in the value, and
+- entries for one profile go in its `mise/config.<profile>.local.toml`, which `install.sh` and the
+  task link into `~/.config/mise/`
+- it may carry settings as `[env]`, but never a `[dotfiles]` target under `~/.config/mise/`, which
+  only this repo's `config.toml` manages. A per-profile value is a `mise_env` condition in the value, and
   it renders `""` (not unset) where it does not match (`mise_behaviours.md` 47)
 
-`setup:custom-hookup` removes the drop-in link again if the live lint fails, so a broken
+`setup:custom-hookup` removes its links again if the live lint fails, so a broken
 companion cannot take the main repo down. It also `mise trust`s the drop-in itself. On 2026.7.x
 an untrusted `conf.d` file was *silently ignored*, which would have hidden the whole companion;
 on 2026.9.15 a never-trusted global drop-in loads anyway, so the call is insurance now.
@@ -359,7 +365,7 @@ on 2026.9.15 a never-trusted global drop-in loads anyway, so the call is insuran
 - **`.github/workflows/freshness.yml`** — monthly, for upstream drift.
 - **`mise doctor project`** — the `[doctor.checks]` in `mise/config.toml` (and the graphical,
   cosmic and neovim profile files): read-only probes for the failure modes mise is quiet about
-  (a corrupt `~/.gitconfig`, a dirty clone, dotfile drift, a too-old mise, the login shell).
+  (a corrupt git config, a `~/.gitconfig` that is a link again, a dirty clone, dotfile drift, a too-old mise, the login shell).
   Machine state, not repo state, so it is not part of `repo:lint`; CI's e2e job runs it on the
   converged container.
 

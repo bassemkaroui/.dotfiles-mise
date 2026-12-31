@@ -21,16 +21,10 @@ mise.local.toml
 /home/.config/gh/state.yml
 /home/.gnupg/*
 !/home/.gnupg/gpg-agent.conf
-/home/.claude/*
-!/home/.claude/commands
-!/home/.claude/skills
-!/home/.claude/agents
-!/home/.claude/.editorconfig
-!/home/.claude/CLAUDE.md
-!/home/.claude/keybindings.json
-!/home/.claude/settings.json
-!/home/.claude/statusline-command.sh
+# Claude Code's config lives in the companion repo, never here.
+/home/.claude/
 # Private git values must never land here — they belong in the companion repo.
+/home/.gitconfig
 /home/.gitconfig.identity
 /home/.gitconfig.local
 /home/.gitconfig.local.example

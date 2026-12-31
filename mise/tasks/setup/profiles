@@ -431,8 +431,10 @@ if [[ ! "$a" =~ ^[Nn]$ ]]; then
             || warn "link pass exited non-zero — the converge may not see ${PRELINK[*]}"
         printf '\n'
     fi
-    info "running mise bootstrap --yes ..."
-    env -u MISE_ENV mise bootstrap --yes || warn "bootstrap exited non-zero — see above"
+    # --skip-dirty: a clone with local changes is skipped with a warning; without
+    # it one stray file in a plugin clone aborts the whole converge.
+    info "running mise bootstrap --yes --skip-dirty ..."
+    env -u MISE_ENV mise bootstrap --yes --skip-dirty || warn "bootstrap exited non-zero — see above"
 else
     next_steps "skipped; apply later with"
 fi

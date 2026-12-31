@@ -3,7 +3,7 @@
 ## Overview
 
 Declarative dotfiles and machine setup built on [`mise bootstrap`](https://mise.jdx.dev/bootstrap.html)
-(mise ≥ 2026.9.15 — `install.sh` refuses an older one). A machine opts into capability
+(mise ≥ 2026.12.22 — `install.sh` refuses an older one). A machine opts into capability
 **profiles**; everything mise can declare is
 declared, and the small remainder that it cannot lives in a chain of file tasks.
 
@@ -47,7 +47,8 @@ docs/upstream/      vendored mise docs (NOT committed; absent until fetched)
 
 Per-machine state lives **outside** the repo, in a real `~/.config/mise/` directory:
 `miserc.toml` (this machine's profiles), `conf.d/*.toml` (drop-ins, including the private
-companion repo's), and optionally `config.local.toml`. Nothing machine-specific is committed.
+companion repo's), the companion's `config.<profile>.local.toml` links, and optionally
+`config.local.toml`. Nothing machine-specific is committed.
 
 ## Quick start
 
@@ -68,7 +69,8 @@ variables.
 | Full setup / re-converge | `mise bootstrap --yes` |
 | What's out of sync | `mise bootstrap status` |
 | Every declarative resource, in dependency order | `mise bootstrap plan` (`--detailed-exitcode`: 0 converged, 2 pending, 1 unknown) |
-| Just the dotfiles | `mise bootstrap dotfiles status` / `mise bootstrap dotfiles apply --dry-run` |
+| Converge despite a clone with local changes | `mise bootstrap --yes --skip-dirty` |
+| Just the dotfiles | `mise bootstrap dotfiles status` (`--verbose` lists applied entries too) / `mise bootstrap dotfiles apply --dry-run` |
 | What would change, current vs desired, per entry | `mise bootstrap dotfiles diff` |
 | Remove an entry (in this order) | `mise bootstrap dotfiles unapply <target>` **first**, then delete the entry |
 | Recapture a file edited in place | `mise bootstrap dotfiles add ~/.p10k.zsh` |
@@ -115,14 +117,19 @@ variables.
   (mise ≥ 2026.9.13; `setup:profiles` offers it) removes what it deployed.
 - **Anything that backs up `differs` targets must skip `mode: "permissions"`.** `~/.ssh` and
   `~/.gnupg` are permissions-only `[dotfiles]` entries; a drifted mode reports `differs`, and
-  moving that "conflict" aside would move the whole directory, keys included.
-- **Never `git config --global`.** `~/.gitconfig` is a symlink into this repo and
-  `git config --global` follows it, writing into the working tree. Identity goes in
+  moving that "conflict" aside would move the whole directory, keys included. `symlink-each`
+  directories hold the machine's own files too. Use `scripts/dotfiles-targets.py`, which handles
+  both.
+- **`git config --global` is safe, as long as `~/.gitconfig` exists.** Shared git settings are
+  `home/.config/git/config`, linked at `~/.config/git/config`; `~/.gitconfig` is a machine-local
+  file seeded once, and `--global` writes there. If it is missing, `--global` writes through the
+  link into this repo — `mise doctor project` checks. Identity still goes in
   `~/.gitconfig.identity` (companion repo), signing in `~/.gitconfig.local`.
 - **Never `--force` / `--force-dotfiles`.** mise suggests it on conflicts; on the
   self-management entries it overwrites the repo's own config with symlink loops.
 - **Private data lives in a companion repo** (`~/.dotfiles-custom-mise`), linked in as a
-  `conf.d` drop-in. Contract: `CUSTOM.md`.
+  `conf.d` drop-in plus one `config.<profile>.local.toml` per profile that needs one. All Claude
+  Code config lives there, `~/.claude-2` (`claude2`) included. Contract: `CUSTOM.md`.
 
 Details and the evidence behind each: `.claude/docs/architectural_patterns.md`.
 
@@ -150,7 +157,7 @@ The upstream mise documentation is vendored at `docs/upstream/`, but it is **git
 committed — on a fresh clone that directory does not exist**. Populate it first:
 
 ```bash
-docs/fetch.sh                      # or: MISE_DOCS_REF=v2026.9.15 docs/fetch.sh
+docs/fetch.sh                      # or: MISE_DOCS_REF=v2026.12.22 docs/fetch.sh
 ```
 
 Pin `MISE_DOCS_REF` to the tag matching the installed mise (`mise --version`) when you need the

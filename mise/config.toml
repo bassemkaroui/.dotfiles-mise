@@ -101,20 +101,27 @@ jq = "latest"
 
 # ── Git repos (replaces oh-my-zsh installer, plugin clones, and submodules) ──
 [bootstrap.repos]
+# optional = true (mise ≥ 2026.12.4): a clone that fails, or a `ref` that diverged
+# from upstream, warns and the bootstrap goes on; without it either one stops
+# everything after this step, dotfiles included (measured). oh-my-zsh stays
+# required: the plugins clone INTO it, so if only its own clone failed they would
+# create the directory and the next clone would find it occupied. Optional does
+# not cover a dirty clone (--skip-dirty does) nor a wrong origin (nothing does).
 "~/.oh-my-zsh" = { url = "https://github.com/ohmyzsh/ohmyzsh.git" }
-"~/.oh-my-zsh/custom/plugins/zsh-autosuggestions" = { url = "https://github.com/zsh-users/zsh-autosuggestions.git" }
-"~/.oh-my-zsh/custom/plugins/zsh-syntax-highlighting" = { url = "https://github.com/zsh-users/zsh-syntax-highlighting.git" }
-"~/.oh-my-zsh/custom/plugins/fzf-tab" = { url = "https://github.com/Aloxaf/fzf-tab.git" }
-"~/.oh-my-zsh/custom/themes/powerlevel10k" = { url = "https://github.com/romkatv/powerlevel10k.git" }
+"~/.oh-my-zsh/custom/plugins/zsh-autosuggestions" = { url = "https://github.com/zsh-users/zsh-autosuggestions.git", optional = true }
+"~/.oh-my-zsh/custom/plugins/zsh-syntax-highlighting" = { url = "https://github.com/zsh-users/zsh-syntax-highlighting.git", optional = true }
+"~/.oh-my-zsh/custom/plugins/fzf-tab" = { url = "https://github.com/Aloxaf/fzf-tab.git", optional = true }
+"~/.oh-my-zsh/custom/themes/powerlevel10k" = { url = "https://github.com/romkatv/powerlevel10k.git", optional = true }
 # oh-my-tmux (was a git submodule); its tmux.conf is wired up by setup:repo-links
-"~/.tmux" = { url = "https://github.com/gpakosz/.tmux.git", ref = "master" }
+"~/.tmux" = { url = "https://github.com/gpakosz/.tmux.git", ref = "master", optional = true }
 # PathPicker (fpp); the ~/.local/bin/fpp symlink is created by setup:repo-links
-"~/.local/opt/PathPicker" = { url = "https://github.com/facebook/PathPicker.git" }
+"~/.local/opt/PathPicker" = { url = "https://github.com/facebook/PathPicker.git", optional = true }
 
 # ── Hooks ─────────────────────────────────────────────────────────────────────
-# $MISE_ENV is NOT visible to hooks (verified), so everything here must be
-# unconditional and safe on every machine — anything profile-dependent belongs
-# in a task. Hooks also run in the caller's environment, hence `mise exec --`
+# Everything here is unconditional and safe on every machine; anything
+# profile-dependent belongs in a task. ($MISE_ENV did not reach hooks on 2026.9.15;
+# on 2026.12.22 it reaches pre-dotfiles in a full bootstrap — the only case
+# measured, so nothing here relies on it.) Hooks also run in the caller's environment, hence `mise exec --`
 # for anything that needs a [tools] binary on PATH.
 [bootstrap.hooks]
 # Existence only — the MODE of ~/.ssh and ~/.gnupg is owned by the two
@@ -127,12 +134,19 @@ jq = "latest"
 # the dotfiles entry does, and `mise bootstrap status` reports it.
 # ~/.gnupg needs no line here: the core ~/.gnupg/gpg-agent.conf entry creates it
 # in the same apply that sets its mode.
-pre-dotfiles = "mkdir -p -m 700 ~/.ssh"
+#
+# Second line: ~/.gitconfig used to be a link to home/.gitconfig. mise leaves an
+# existing link alone under create_if_missing, silently, and `git config
+# --global` would re-create the file inside the repo. Only that exact link goes.
+pre-dotfiles = [
+    "mkdir -p -m 700 ~/.ssh",
+    "case \"$(readlink ~/.gitconfig)\" in */.dotfiles-mise/home/.gitconfig) rm ~/.gitconfig ;; esac",
+]
 
 [bootstrap.hooks.post-tools]
 run = [
     # corepack ships with the `dev` profile; enable it when present (old
-    # setup:nodes-tools). Guarded internally because hooks can't see profiles.
+    # setup:nodes-tools). Guarded on the binary, not on the profile.
     "mise exec -- sh -c 'command -v corepack >/dev/null 2>&1 && corepack enable || true'",
     # Register the tokyonight theme deployed above into bat's cache.
     "mise exec -- sh -c 'command -v bat >/dev/null 2>&1 && bat cache --build >/dev/null || true'",
@@ -147,19 +161,24 @@ run = [
 # only run where that profile is selected. Read-only, all of them: a check that
 # repairs would be a task.
 [doctor.checks.mise-version]
-description = "mise is at least 2026.9.15, the release this config is written against"
-# Older releases IGNORE the permissions entries below (unknown key → a sourceless
-# entry whose source is missing → silently dropped) and lack `bootstrap unapply`.
+description = "mise is at least 2026.12.22, the release this config is written against"
+# An older one lacks `optional` repos (12.4), `--skip-dirty` and doctor `depends`
+# (12.21); before 9.13 it silently drops the permissions entries below.
 run = '''
 have="$(mise --version | cut -d' ' -f1)"
-[ "$(printf '%s\n' 2026.9.15 "$have" | sort -V | head -n1)" = 2026.9.15 ]
+[ "$(printf '%s\n' 2026.12.22 "$have" | sort -V | head -n1)" = 2026.12.22 ]
 '''
 hint = "mise self-update"
 
 [doctor.checks.gitconfig]
-description = "git can read ~/.gitconfig (a corrupt one aborts every dotfiles apply)"
+description = "git can read its global config (a corrupt one aborts every dotfiles apply)"
 run = "git config --global --list >/dev/null"
-hint = "GIT_CONFIG_GLOBAL=/dev/null git -C ~/.dotfiles-mise checkout -- home/.gitconfig && mise bootstrap dotfiles apply"
+hint = "the error names the file: fix ~/.gitconfig by hand, or GIT_CONFIG_GLOBAL=/dev/null git -C ~/.dotfiles-mise checkout -- home/.config/git/config"
+
+[doctor.checks.gitconfig-local]
+description = "~/.gitconfig is a real file (otherwise `git config --global` writes into the public repo)"
+run = "[ -f ~/.gitconfig ] && [ ! -L ~/.gitconfig ]"
+hint = "if it is a link, remove it; then: mise bootstrap dotfiles apply"
 
 [doctor.checks.repo-worktree]
 description = "~/.dotfiles-mise is a git work tree (manifest = \"git\" entries run git ls-files in it)"
@@ -169,6 +188,7 @@ hint = "re-clone it: git clone https://github.com/bassemkaroui/.dotfiles-mise.gi
 [doctor.checks.dotfiles]
 description = "every [dotfiles] entry is applied, the ~/.ssh and ~/.gnupg modes included"
 run = "mise bootstrap dotfiles status --missing >/dev/null 2>&1"
+depends = ["gitconfig", "repo-worktree"]
 hint = "mise bootstrap dotfiles diff shows what differs; mise bootstrap dotfiles apply fixes it (never --force)"
 timeout = "60s"
 
@@ -178,7 +198,7 @@ timeout = "60s"
 # from the task. Run it by hand.
 
 [doctor.checks.repos-clean]
-description = "no [bootstrap.repos] clone has local changes (one aborts the whole bootstrap)"
+description = "no [bootstrap.repos] clone has local changes (one aborts a bootstrap run without --skip-dirty)"
 run = '''
 mise bootstrap repos status --json 2>/dev/null | python3 -c '
 import json, sys
@@ -188,7 +208,7 @@ print("\n".join(dirty), file=sys.stderr)
 sys.exit(1 if dirty else 0)
 '
 '''
-hint = "generated files: printf '<name>\\n' >> <clone>/.git/info/exclude — anything else: commit or stash it"
+hint = "generated files: printf '<name>\\n' >> <clone>/.git/info/exclude — anything else: commit or stash it. To converge meanwhile: mise bootstrap --yes --skip-dirty"
 timeout = "30s"
 
 [doctor.checks.login-shell]
@@ -335,63 +355,36 @@ run = [
 "~/.config/gh/config.yml" = { mode = "symlink" }
 "~/.config/gh-dash/config.yml" = { mode = "symlink" }
 
-# Claude Code. Per-file, never a whole-dir link — ~/.claude also holds
-# credentials, project history and local state. commands/ is symlink-each so
-# machine-local commands can live alongside the managed ones.
-#
-# manifest = "git" (here and on ~/.git-template/hooks): mise walks
-# `git ls-files` in the source directory instead of the filesystem, so this
-# repo's index — and therefore .gitignore — is the single filter. Anything
-# untracked under home/.claude/ is now neither committed nor deployed, which
-# is the same defense-in-depth the /home/.claude/* ignore block buys, applied
-# to the deploy side. Measured in a throwaway $HOME: a stray
-# home/.claude/commands/zz.md is linked without the manifest, skipped with it,
-# and a link an earlier apply left behind is pruned on the next apply.
-#
-# Two costs, both accepted:
-#   - a NEW file must be `git add`ed before an apply will link it;
-#   - the source must be a real git work tree. With no .git, mise fails with
-#     "failed to locate Git repository" and the ENTIRE apply aborts — not one
-#     entry is applied, ~/.zshrc included. Fine here: the documented install
-#     path is a git clone (install.sh already shells out to git), but it does
-#     mean a tarball copy of this repo can no longer deploy anything.
-"~/.claude/settings.json" = { mode = "symlink" }
-"~/.claude/keybindings.json" = { mode = "symlink" }
-"~/.claude/CLAUDE.md" = { mode = "symlink" }
-"~/.claude/statusline-command.sh" = { mode = "symlink" }
-"~/.claude/.editorconfig" = { mode = "symlink" }
-"~/.claude/commands" = { mode = "symlink-each", manifest = "git" }
-# Empty in the old repo too, but tracked (and whitelisted in .gitignore) so the
-# mechanism is there the day a skill or agent gets committed. symlink-each
-# leaves anything the machine keeps in those dirs alone.
-#
-# The .gitkeep in each is load-bearing twice over: git cannot track an empty
-# directory, and a sourceless entry whose source directory does not exist
-# aborts the whole apply ("files: sources do not exist", measured). It is
-# tracked, so the manifest lists it and it is linked out — a harmless
-# ~/.claude/skills/.gitkeep, the same as before the manifest.
-"~/.claude/skills" = { mode = "symlink-each", manifest = "git" }
-"~/.claude/agents" = { mode = "symlink-each", manifest = "git" }
+# Claude Code (~/.claude, and ~/.claude-2 under the claude2 profile) is NOT here:
+# it is personal, and Claude Code writes settings.json through its link, so the
+# files live in the private companion repo (CUSTOM.md).
 
-# Git. The shareable half only: ~/.gitconfig ends with [include]s for
-# ~/.gitconfig.identity (name/email) and ~/.gitconfig.local (signing key),
-# neither of which this repo ships — they come from the private companion repo
-# and from setup:git-signing. git ignores a missing include, so a machine
-# without either still has a working git.
-#
-# symlink, deliberately — but with a caveat worth knowing (see the header of
-# home/.gitconfig). `git config --global` follows a symlink and rewrites the
-# file it points at, so `git config --global user.email …` would write INTO
-# this (public) repo's working tree. The rule on these machines is therefore:
-# set identity in ~/.gitconfig.identity (the companion repo), signing in
-# ~/.gitconfig.local — never with `git config --global`.
-"~/.gitconfig" = { mode = "symlink" }
+# Git, in two files, because git reads both and `git config --global` writes only
+# the second one while it exists:
+#   ~/.config/git/config  the shareable half, a link into this repo. Ends with
+#                         [include]s for ~/.gitconfig.identity (companion repo)
+#                         and ~/.gitconfig.local (setup:git-signing); git
+#                         ignores a missing include.
+#   ~/.gitconfig          machine-local, seeded once and never touched again.
+#                         glab, gh and git-lfs write here instead of into this
+#                         public repo. Without it --global writes through the
+#                         link above (measured), hence the doctor check.
+# The pre-dotfiles hook removes the link ~/.gitconfig used to be.
+"~/.config/git/config" = { mode = "symlink" }
+"~/.gitconfig" = { content = "# Machine-local git config: `git config --global` writes here.\n# Shared settings: ~/.config/git/config, a link into ~/.dotfiles-mise.\n", create_if_missing = true }
 # Sourced by the guarded stanzas in home/.bashrc.
 "~/.git-completion.bash" = { mode = "symlink" }
 "~/.git-prompt.sh" = { mode = "symlink" }
 # init.templatedir points here: hooks copied into every new/cloned repo.
-# symlink-each so a machine can drop its own hook in alongside ours;
-# manifest = "git" for the reason spelled out on ~/.claude/commands above.
+# symlink-each so a machine can drop its own hook in alongside ours.
+#
+# manifest = "git": mise walks `git ls-files` in the source directory instead of
+# the filesystem, so the index — and therefore .gitignore — is the single
+# filter: an untracked file is neither committed nor deployed (measured), and a
+# link an earlier apply left behind is pruned. Two costs, both accepted:
+#   - a NEW file must be `git add`ed before an apply will link it;
+#   - the source must be a real git work tree. With no .git the ENTIRE apply
+#     aborts ("failed to locate Git repository"), ~/.zshrc included.
 "~/.git-template/hooks" = { mode = "symlink-each", manifest = "git" }
 
 "~/.config/ruff/ruff.toml" = { mode = "symlink" }

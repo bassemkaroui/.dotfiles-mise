@@ -249,7 +249,7 @@ syntax_check() {
 syntax_check bash \
     home/.bashrc home/.profile home/.bash_logout \
     home/.git-completion.bash home/.git-prompt.sh \
-    home/.git-template/hooks/pre-commit home/.claude/statusline-command.sh
+    home/.git-template/hooks/pre-commit
 syntax_check zsh \
     home/.zshrc home/.zshenv home/.zprofile home/.p10k.zsh home/.fzf.zsh
 

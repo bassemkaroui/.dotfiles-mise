@@ -8,6 +8,9 @@
 # has nothing to remove: deselecting the profile leaves AIO running, and
 # removing it starts in AIO's own interface (stop its containers there first).
 #
+# The three that read AIO's containers depend on -running, so a stopped AIO is one
+# failure and three BLOCKED, not four failures. -serve asks tailscale and stands alone.
+#
 # All five go through the same helper, which reads AIO's configuration.json
 # read-only and prints only the recorded keys, never AIO's passphrase or the
 # secrets it generates. Run it by hand for the details a failing check hides:
@@ -26,14 +29,17 @@ hint = "mise run install:nextcloud-aio (asks for sudo), or: sudo tailscale serve
 [doctor.checks.nextcloud-aio-settings]
 description = "AIO's interface settings match services/nextcloud-aio/settings.toml"
 run = "python3 ~/.dotfiles-mise/mise/tasks/lib/nextcloud_aio.py check"
+depends = ["nextcloud-aio-running"]
 hint = "python3 ~/.dotfiles-mise/mise/tasks/lib/nextcloud_aio.py check lists the differences; fix them at https://127.0.0.1:8080 or record the new value"
 
 [doctor.checks.nextcloud-aio-backup]
 description = "AIO has a backup location (it must be off this machine's disk)"
 run = "python3 ~/.dotfiles-mise/mise/tasks/lib/nextcloud_aio.py backup"
+depends = ["nextcloud-aio-running"]
 hint = "set one in AIO's interface at https://127.0.0.1:8080 (Backup and restore)"
 
 [doctor.checks.nextcloud-aio-datadir]
 description = "Nextcloud's files live where configured ($NEXTCLOUD_DATADIR, else AIO's saved setting or default volume)"
 run = "python3 ~/.dotfiles-mise/mise/tasks/lib/nextcloud_aio.py datadir"
+depends = ["nextcloud-aio-running"]
 hint = "python3 ~/.dotfiles-mise/mise/tasks/lib/nextcloud_aio.py datadir shows both sides; a changed NEXTCLOUD_DATADIR needs the migration in services/nextcloud-aio/README.md"

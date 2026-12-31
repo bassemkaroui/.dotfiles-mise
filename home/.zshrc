@@ -192,7 +192,7 @@ fi
 
 # ── Claude Code, second account ──
 # The claude2 profile deploys ~/.claude-2 as a second CLAUDE_CONFIG_DIR sharing
-# home/.claude's config. Guarded on the directory, not the profile: a machine
+# ~/.claude's config (both from the companion repo). Guarded on the directory, not the profile: a machine
 # without it never sees the function.
 if [[ -d ~/.claude-2 ]]; then
     claude2() { CLAUDE_CONFIG_DIR=~/.claude-2 command claude "$@"; }

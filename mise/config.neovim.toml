@@ -16,7 +16,7 @@ neovim = "stable"
 tree-sitter = "latest"
 
 [bootstrap.repos]
-"~/.config/nvim" = { url = "https://github.com/bassemkaroui/kickstart.nvim.git", ref = "custom_config" }
+"~/.config/nvim" = { url = "https://github.com/bassemkaroui/kickstart.nvim.git", ref = "custom_config", optional = true }
 
 # `mise doctor project` — see the health-checks section of config.toml.
 # The glibc floor above fails at parser-build time, deep inside nvim; this

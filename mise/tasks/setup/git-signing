@@ -13,7 +13,7 @@ source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../lib/profile.sh"
 # the one thing in this migration that must not land in a repo that might ever
 # be mirrored publicly. The split, as of the git port:
 #
-#   ~/.gitconfig            this repo — everything shareable, ending in two
+#   ~/.config/git/config    this repo — everything shareable, ending in two
 #                           [include]s (git ignores a missing include)
 #   ~/.gitconfig.identity   companion repo — user.name / user.email
 #   ~/.gitconfig.local      THIS TASK — written from the companion repo's

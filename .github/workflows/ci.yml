@@ -108,11 +108,13 @@ jobs:
         # entries only and this assertion would pass for the wrong reason.
         run: |
           set -euo pipefail
+          # --json: since 2026.10 or so the text form folds applied entries into
+          # "N entries up to date", and every count here read 0.
           # No `|| true` on the capture: if the harness itself fails, this job
           # must fail. An earlier draft swallowed it, and with want=0 for four
           # of the five arms that made them pass while asserting nothing.
-          out="$(sandbox/mkhome.sh --two-pass --profiles "${{ matrix.profiles }}" -- bootstrap dotfiles status)"
-          [[ -n "$out" ]] || { echo "::error::dotfiles status produced no output"; exit 1; }
+          out="$(sandbox/mkhome.sh --two-pass --profiles "${{ matrix.profiles }}" -- bootstrap dotfiles status --json | jq -r '.files[].target')"
+          [[ -n "$out" ]] || { echo "::error::dotfiles status listed no entries"; exit 1; }
           fail=0
           # Every arm asserts in BOTH directions: the profile's own entries are
           # present, and another profile's are absent.
@@ -137,12 +139,9 @@ jobs:
             *yazi*) assert_count yazi '~/\.config/yazi' 1 ;;
             *)      assert_count yazi '~/\.config/yazi' 0 ;;
           esac
-          # claude2 mirrors core's eight ~/.claude entries onto ~/.claude-2 with
-          # explicit sources; the count pins the two sets to the same size.
-          case "${{ matrix.profiles }}" in
-            *claude2*) assert_count claude2 '~/\.claude-2/' 8 ;;
-            *)         assert_count claude2 '~/\.claude-2/' 0 ;;
-          esac
+          # Claude Code's config is private: it ships from the companion repo, so
+          # this repo must not deploy any of it, with or without claude2.
+          assert_count claude '~/\.claude' 0
           # latex deploys one wrapper under five names (texlive, lualatex,
           # xelatex, pdflatex, latexmk); TeX itself runs in Docker.
           case "${{ matrix.profiles }}" in
@@ -169,14 +168,14 @@ jobs:
           assert_pkg zsh 1
           [[ "$fail" == 0 ]] || { echo "$out"; echo "$pkgs"; exit 1; }
       - name: The git manifest is the filter, not the filesystem
-        # `manifest = "git"` on the four symlink-each entries makes mise walk
+        # `manifest = "git"` on ~/.git-template/hooks makes mise walk
         # `git ls-files` instead of the source directory, so an untracked file
         # sitting next to a managed one must NOT deploy. Nothing else in this
         # job would notice the manifest being dropped: the entry keeps working,
         # it just silently starts deploying whatever is lying around.
         #
         # Single-pass and core-arm only, against the grain of every other step
-        # here — for two reasons. ~/.claude/commands is a CORE entry, so
+        # here — for two reasons. ~/.git-template/hooks is a CORE entry, so
         # MISE_GLOBAL_CONFIG_FILE suppressing the profile files costs nothing;
         # and --two-pass APPLIES the dotfiles in its first pass, after which
         # `diff` prints "all files are applied" and there is no count left to
@@ -184,7 +183,6 @@ jobs:
         #
         # `mise bootstrap dotfiles diff` reports it as "desired symlink-each: N files", which
         # is the whole assertion — no --keep, no sandbox path to parse.
-        # Measured on 2026.8.16: 2 files with the manifest, 3 without.
         #
         # `set +e` for the same reason as the plan step above: GitHub's
         # `bash -e {0}` means a failing mkhome.sh would exit at the assignment,
@@ -194,16 +192,17 @@ jobs:
         run: |
           set -uo pipefail
           set +e
-          stray=home/.claude/commands/zz-ci-untracked.md
+          stray=home/.git-template/hooks/zz-ci-untracked
           printf 'untracked, must not deploy\n' > "$stray"
           out="$(sandbox/mkhome.sh -- bootstrap dotfiles diff 2>&1)"
           rc=$?
           rm -f "$stray"
           echo "$out"
-          [[ $rc -eq 0 ]] || { echo "::error::dotfiles diff failed (rc=$rc) with an untracked file in home/.claude/commands"; exit 1; }
-          got="$(grep -A1 'dotfile differs: ~/\.claude/commands$' <<<"$out" | sed -n 's/.*symlink-each: \([0-9]*\) files.*/\1/p')"
-          [[ "$got" == 2 ]] || {
-            echo "::error::~/.claude/commands would deploy ${got:-?} files, expected 2 — the git manifest is not filtering"
+          [[ $rc -eq 0 ]] || { echo "::error::dotfiles diff failed (rc=$rc) with an untracked file in home/.git-template/hooks"; exit 1; }
+          got="$(grep -A1 'dotfile differs: ~/\.git-template/hooks$' <<<"$out" | sed -n 's/.*symlink-each: \([0-9]*\) files.*/\1/p')"
+          want="$(git ls-files home/.git-template/hooks | wc -l)"
+          [[ "$got" == "$want" ]] || {
+            echo "::error::~/.git-template/hooks would deploy ${got:-?} files, expected $want — the git manifest is not filtering"
             exit 1
           }
 
@@ -297,6 +296,12 @@ jobs:
           "~/.gitconfig.identity" = { source = "~/.dotfiles-custom-mise/home/.gitconfig.identity", mode = "symlink" }
           "~/.ssh/config" = { source = "~/.dotfiles-custom-mise/templates/ssh_config.tmpl", mode = "template" }
           EOF
+          # A per-profile companion file (install.sh runs with `laptop`).
+          echo laptop > "$C/home/.companion-laptop"
+          cat > "$C/mise/config.laptop.local.toml" <<'EOF'
+          [dotfiles]
+          "~/.companion-laptop" = { source = "~/.dotfiles-custom-mise/home/.companion-laptop", mode = "symlink" }
+          EOF
           # A pre-existing REAL ~/.ssh/config: template mode overwrites one
           # silently, so install.sh must back it up first.
           mkdir -p /home/tester/.ssh
@@ -351,25 +356,20 @@ jobs:
             err() { echo "::error::$1"; fail=1; }
 
             # --- core deployment ---
-            for f in .zshrc .zshenv .bashrc .profile .p10k.zsh .gitconfig .config/mise/config.toml; do
+            for f in .zshrc .zshenv .bashrc .profile .p10k.zsh .config/git/config .config/mise/config.toml; do
               [[ -L "$HOME/$f" ]] || err "missing or not a symlink: ~/$f"
             done
-            # ~/.gitconfig is a symlink by choice; the safety net is a documented
-            # rule (do not git config --global), not the mode. Assert the warning
-            # that carries that rule is present in the deployed file, so it
-            # cannot be quietly dropped. (No apostrophes or single quotes in this
-            # whole block: it is wrapped in bash -lc with single quotes, which a
-            # stray quote would terminate.)
-            grep -q "DO NOT run .git config --global" "$HOME/.gitconfig" \
-              || err "~/.gitconfig is missing the do-not-git-config-global warning banner"
-            # And confirm the hazard is real, so the warning stays earned: a
-            # --global write DOES reach the repo through the symlink. (We assert
-            # it happens, then undo it — this is the behaviour the banner warns
-            # about, reproduced.)
-            git config --global core.pager cat
-            [[ -n "$(git -C "$HOME/.dotfiles-mise" status --porcelain home/.gitconfig)" ]] \
-              || err "expected git config --global to write through the symlink into the repo (banner would be stale)"
-            git -C "$HOME/.dotfiles-mise" checkout -- home/.gitconfig
+            # ~/.gitconfig is a machine-local file, so that --global writes stop
+            # there. (No apostrophes or single quotes in this whole block: it is
+            # wrapped in bash -lc with single quotes, which a stray quote would
+            # terminate.)
+            [[ -f "$HOME/.gitconfig" && ! -L "$HOME/.gitconfig" ]] || err "~/.gitconfig is not a real file"
+            git config --global ci.probe 1
+            grep -q "probe = 1" "$HOME/.gitconfig" || err "git config --global did not write ~/.gitconfig"
+            [[ -z "$(git -C "$HOME/.dotfiles-mise" status --porcelain home/.config/git)" ]] \
+              || err "git config --global wrote into the repo"
+            [[ "$(git config --get core.pager)" == delta ]] || err "~/.config/git/config is not being read"
+            git config --global --remove-section ci
             [[ -d "$HOME/.oh-my-zsh" ]]  || err "oh-my-zsh not cloned"
             [[ -L "$HOME/.config/tmux/tmux.conf" ]] || err "setup:repo-links did not link tmux.conf"
             command -v zsh >/dev/null || err "zsh (apt) not installed"
@@ -381,6 +381,7 @@ jobs:
             # --- companion repo (cross-repo apply) ---
             [[ -L "$HOME/.config/mise/conf.d/50-custom.toml" ]] || err "companion drop-in not linked"
             [[ -L "$HOME/.gitconfig.identity" ]] || err "companion .gitconfig.identity not deployed"
+            [[ -L "$HOME/.companion-laptop" ]] || err "companion config.laptop.local.toml not linked or not applied"
             [[ "$(git config --get user.email)" == "tester@example.invalid" ]] \
               || err "git identity not resolved through the [include] chain"
 
@@ -489,6 +490,7 @@ jobs:
           # sequence against a task with its backup pass removed: fail=0.
           sudo -u tester -H bash -c '
             rm -rf ~/.dotfiles-custom-mise ~/.config/mise/conf.d/50-custom.toml ~/.gitconfig.identity
+            rm -f ~/.config/mise/config.laptop.local.toml ~/.companion-laptop
             rm -f ~/.ssh/config.pre-mise.bak*
             printf "Host precious2\n  HostName 198.51.100.7\n" > ~/.ssh/config
             chmod 600 ~/.ssh/config
@@ -502,6 +504,7 @@ jobs:
             fail=0
             [[ -L ~/.config/mise/conf.d/50-custom.toml ]] || { echo "::error::task did not link the drop-in"; fail=1; }
             [[ -L ~/.gitconfig.identity ]] || { echo "::error::task did not apply the companion"; fail=1; }
+            [[ -L ~/.companion-laptop ]] || { echo "::error::task did not link or apply config.laptop.local.toml"; fail=1; }
             bak=""
             for c in ~/.ssh/config.pre-mise.bak ~/.ssh/config.pre-mise.bak1; do
               [[ -f "$c" ]] && bak="$c"

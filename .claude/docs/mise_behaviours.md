@@ -10,8 +10,10 @@ Baseline: mise 2026.7.7 through 2026.7.13, re-verified against **2026.8.16** on 
 **2026.9.15** on 2026-09-27: 5, 8, 11, 12, 27, 36 and 37 changed; 38-44 are new; 45-47 (the compose
 and secrets resources, and per-profile values, measured for the `nextcloud` profile) were added on
 2026-09-28; 49 (LuaTeX's font cache, for the Docker-based `latex` profile) on 2026-10-07; 50
-(`activate_shims`, found from a shell-startup error) on 2026-10-09. The repo now requires
-2026.9.15 (`install.sh` refuses older).
+(`activate_shims`, found from a shell-startup error) on 2026-10-09. Against
+**2026.12.22** on 2026-12-31, entries 6, 7, 11, 13, 14, 18, 21-23, 34, 38-40, 42, 44, 47 and 48 were
+re-tested, and 51-53 added; the others were not. The repo now requires 2026.12.22 (`install.sh`
+refuses older).
 
 The general lesson, which has been paid for repeatedly: **`mise <cmd> --help` on the installed
 binary beats the vendored docs**, and a sandbox result beats an argument.
@@ -157,7 +159,11 @@ mise's own conflict error recommends it. On the self-management entries it overw
 committed `mise/config*.toml` with self-referential symlink loops and silently drops the global
 config. Resolve conflicts by moving the offending file aside — which is what `install.sh` does.
 
-### 11. `source` is not templated — in `[dotfiles]` **or** `[bootstrap.files]`
+### 11. `source` is not templated — in `[dotfiles]` (until 2026.12) **or** `[bootstrap.files]`
+
+**2026.12.22 changed the `[dotfiles]` half:** `{{ vars.x }}` and `{{ config_root }}` render in
+`source`; values from the config's `[env]` do not. The repo keeps literal absolute paths.
+`[bootstrap.files]` was not re-tested. What follows is the older measurement.
 
 `source = "{{ env.X }}/file"` is used as a literal path, which then "does not exist" and aborts
 the whole apply (see 6). This is why the companion repo's absolute sources cannot follow the
@@ -194,7 +200,8 @@ warning.
 
 `MISE_ENV=gnome,laptop` is observable inside a file task, so task-level profile gating works.
 Inside `[bootstrap.hooks]` it is unset, and hook `run` strings are not template-rendered.
-**Everything in a hook must be unconditional**; anything profile-dependent belongs in a task.
+On 2026.12.22 `$MISE_ENV` IS set in a `pre-dotfiles` hook of a full bootstrap (other phases not
+measured). **Everything in a hook must still be unconditional**; anything profile-dependent belongs in a task.
 
 ### 14. `mise_env` is *undefined*, not empty, when no profiles are selected
 
@@ -300,7 +307,12 @@ This is why every vendor app (one whose packages live in a third-party repo) is 
 already configured; it never adds a repo or a key. Up to 2026.9.14 it did not refresh their lists
 either unless there were none at all; 2026.9.15 retries once after an `apt-get update` — see #37.
 
-### 22. `[bootstrap.repos]` is all-or-nothing, and `url` is not templated
+### 22. `[bootstrap.repos]` is all-or-nothing unless `optional`, and `url` was not templated
+
+**2026.12.22:** `optional = true` (12.4) turns a failed clone or a diverged `ref` into a warning and
+the bootstrap goes on (measured). It does not cover a dirty clone (23) or a wrong `origin`: `origin
+does not match configured url` is rc 1 even with `optional` **and** `--skip-dirty`. `url` renders
+from the process environment; an unset variable only warns. Without `optional`:
 
 A clone that fails — no credentials, private repo, typo'd URL — exits the bootstrap non-zero at
 step 3, so `[dotfiles]`, the tools and the whole tail never run. And `url = "{{ env.SOMETHING }}"`
@@ -316,8 +328,10 @@ at step 2. One file in one clone is enough.
 
 **Gitignored files are fine** — which makes `printf '<name>\n' >> <clone>/.git/info/exclude` the
 cheapest fix for generated content, and the one to recommend: local to the clone, no upstream
-change needed. `install.sh` pre-flights `repos status --json` and refuses with the paths and the
-remedies; `update:repos` reports the same set.
+change needed. `--skip-dirty` (measured on 2026.12.22) skips such a clone with a warning and the run
+completes; there is no setting or environment variable for it. `install.sh` and `setup:profiles` pass
+it; a bare `mise bootstrap` still aborts. `install.sh` names dirty clones and refuses only a wrong
+origin; `update:repos` reports the same set.
 
 ### 24. Who updates a clone is the opposite of what "pinned" suggests
 
@@ -486,7 +500,7 @@ sequential anyway, so nothing here depended on the old advice.
 
 ### 34. `manifest = "git"` makes `git ls-files` a hard dependency of the *whole* apply
 
-The four `symlink-each` entries (`~/.claude/{commands,skills,agents}`, `~/.git-template/hooks`)
+The `symlink-each` entries (`~/.git-template/hooks`; `~/.claude/{commands,skills,agents}`, now in the companion)
 carry `manifest = "git"`, so mise walks `git ls-files` in the source directory instead of the
 filesystem and the repo's index is the only filter. Measured on 2026.8.16 in a throwaway `$HOME`:
 a stray untracked `home/.claude/commands/zz.md` is linked without the manifest (3 files) and
@@ -505,7 +519,8 @@ Nothing deployed in that run, `~/.zshrc` included. Two ways to trigger it: the r
 work tree (a tarball copy rather than a clone — the documented install path is a clone, so this is
 accepted), or **`git` itself refuses to start**, which a corrupt `~/.gitconfig` does:
 `fatal: bad config line 1 in file /home/<user>/.gitconfig`. That one was hit for real. Recovery is
-`rm ~/.gitconfig` (or restore the source) and re-run; until then git needs
+fixing the file git names (`~/.gitconfig` is machine-local since 2026-12; the shared one is
+`home/.config/git/config`) and re-running; until then git needs
 `GIT_CONFIG_GLOBAL=/dev/null` to run at all, including the `git checkout --` that fixes the source.
 
 A bad `manifest` value is the same silent class as a bad `mode` (behaviour #6): `manifest = "gti"`
@@ -641,7 +656,8 @@ from **any** cwd, with installed tools on `PATH` (`tree-sitter --version` passes
 when one fails. Plain `mise doctor` does not run them. The default timeout is 10s and it is
 real: a probe wrapping `mise run cleanup --dry-run` took 67s of CPU on this machine (the task
 walks `~/.local/share`) and was reported `ERROR ... timed out after 60s` — which is why there is
-no stale-links check. Checks are singletons like everything else (`doctor.checks` is a lint
+no stale-links check. `depends = [...]` (2026.12.21) reports a check as `BLOCKED` instead of running
+it when one it depends on fails, and `skip_if` reports `SKIP` (both measured). Checks are singletons like everything else (`doctor.checks` is a lint
 namespace).
 
 ### 41. GitHub release metadata goes through mise-versions (2026.9.14)
@@ -660,7 +676,8 @@ mise-versions fails other than with a 404, and private repos always go there.
 On 2026.9.14+ the human-readable `mise bootstrap dotfiles status` ends with `History: tracking
 N entries …`, an `automatic capture: not declared …` hint and `Setup repository: none …` — from the
 dotfiles-history feature, which this repo does not use. `--json` is unchanged. Nothing here parses
-the text (CI only asserts it is non-empty), but a new text consumer must filter those lines.
+the text any more: by 2026.12.22 applied entries are folded into `✓ N entries up to date` unless
+`--verbose` is given, which broke CI's counts from 2026-11-19 on. CI now reads `--json`.
 
 ### 43. `conf.d` *folder* fragments (2026.9.14) — measured for a possible companion move
 
@@ -693,6 +710,10 @@ config is edited. A task loses one app and `skip`s. Also out of reach declarativ
 per-distro codename (`UBUNTU_CODENAME` over `VERSION_CODENAME`, for Mint), and `--no-remove` —
 mise runs a plain `apt-get install -y -- <pkgs>`, so `docker-ce`'s `Conflicts: docker.io` would
 silently remove a hand-installed `docker.io`. Vendor apps stay tasks (`lib/apt_repo.sh`).
+
+**2026.12.22, `[bootstrap.apt.sources]`:** a healthy repo works in one run, but a 404 on its key or on
+the repo still fails the packages step with rc 1, distro packages and dotfiles not reached (measured
+in `ubuntu:24.04`). Same conclusion.
 
 ### 45. `[bootstrap.compose]` fails closed when Docker is missing — at step 7, before dotfiles
 
@@ -745,8 +766,9 @@ Measured on 2026.9.15, in `/tmp` sandboxes and then on the real machine, while m
 
 - **`~/.config/mise/config.<env>.local.toml` is env-gated by mise itself**, and a symlink works:
   with `config.laptop.local.toml` declaring `[env] X`, `mise env` had X for `env = ["laptop"]` and
-  `["docker", "laptop", "nextcloud"]`, and not for `["desktop"]` or `[]`. **This repo cannot use it
-  from the companion.** `lint-config.py --live` reserves every `~/.config/mise/**` `[dotfiles]`
+  `["docker", "laptop", "nextcloud"]`, and not for `["desktop"]` or `[]`. The companion ships such
+  files since 2026-12-31, linked by `install.sh` and `setup:custom-hookup` (entry 51). What does
+  **not** work is a `[dotfiles]` entry that deploys one: `lint-config.py --live` reserves every `~/.config/mise/**` `[dotfiles]`
   target for the main `config.toml` ("self-management: … only the repo's config.toml may manage
   ~/.config/mise/** targets"), and `setup:custom-hookup` answered by unlinking the whole drop-in.
   Reverted and re-linked. On the way back it moved an unchanged `~/.ssh/config` to
@@ -768,13 +790,14 @@ Compose. Any other consumer of a conditional `[env]` has to treat empty as absen
 ### 48. One source, several targets: explicit absolute sources back into this repo work (2026.9.15)
 
 Measured for the `claude2` profile in a two-pass sandbox and then on a real machine: eight
-`~/.claude-2/*` entries with `source = "~/.dotfiles-mise/home/.claude/..."`, five `symlink` and
+`~/.claude-2/*` entries with `source = "~/.dotfiles-mise/home/.claude/..."` (they have since moved to
+the companion), five `symlink` and
 three `symlink-each` with `manifest = "git"`, deploy alongside core's sourceless `~/.claude/*`
 entries for the same files. A second apply is a no-op; `mise bootstrap unapply claude2` removes
 exactly the eight (and the emptied `~/.claude-2`), leaving `~/.claude` untouched. Two things to
 know:
 
-- **A new profile file takes two applies to land.** The self-management glob
+- **A new profile file took two applies to land** — one on 2026.12.22 (measured). On 9.15 the self-management glob
   (`~/.config/mise/config*.toml`) is expanded when the config loads, so the first apply after
   adding `config.<p>.toml` only links the file into `~/.config/mise/`; the profile's own entries
   deploy on the next one. In `--two-pass` sandbox mode the first pass never sees a profile at all,
@@ -805,3 +828,25 @@ tools unchanged. The cost is the auto-install and lazy-tool behaviour above, whi
 does not use (`task.run_auto_install = false` already). `mise activate --shims` still adds them.
 `shims.exclude` is not the fix: it is a per-name list that deletes those shims outright, so every
 project-only tool installed later would leak until someone added it.
+
+### 51. Three ways to gate a companion entry on a profile; only one unapplies (2026.12.22)
+
+| mechanism | loads only with the profile | `bootstrap unapply <profile>` |
+| --- | --- | --- |
+| `~/.config/mise/config.<p>.local.toml` | yes | removes its links |
+| `conf.d/50-x.<p>.toml` | **no**, always loaded, with a deprecation warning about the dotted name | nothing to remove |
+| `variants = [{ profile = "<p>" }]` on the entry | yes | **nothing to remove**; only `mise -E <p> dotfiles unapply <targets>` does it |
+
+Hence the companion's `config.claude2.local.toml`.
+
+### 52. `git config --global` follows `~/.config/git/config` when `~/.gitconfig` is absent
+
+That is git, not mise, but it decides the layout: with only the XDG link in place a `--global` write
+landed in the linked repo file; with any `~/.gitconfig` present it landed there. And
+`create_if_missing = true` treats an existing symlink as "exists", so apply leaves an old
+`~/.gitconfig` link alone with rc 0 and no message — the `pre-dotfiles` hook removes it.
+
+### 53. `manifest = "git"` deploys nothing for files git has never heard of
+
+An untracked source directory applies with rc 0 and `created 0 symlink(s)`. `git add -N` is enough;
+no commit is needed. A dangling `config.<p>.toml` link of a *selected* profile is ignored, rc 0.

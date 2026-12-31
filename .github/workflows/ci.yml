@@ -171,11 +171,12 @@ jobs:
           # latex deploys one wrapper under five names (texlive, lualatex,
           # xelatex, pdflatex, latexmk); TeX itself runs in Docker.
           case "${{ matrix.profiles }}" in
-            *latex*) assert_count latex '~/\.local/bin/' 5 ;;
-            *)       assert_count latex '~/\.local/bin/' 0 ;;
+            *latex*) assert_count latex '~/\.local/bin/.*tex' 5 ;;
+            *)       assert_count latex '~/\.local/bin/.*tex' 0 ;;
           esac
           # Core entries must be present on every arm, including the empty one.
           assert_count core-zshrc '~/\.zshrc' 1
+          assert_count with-gh-token '~/\.local/bin/with-gh-token' 1
           # Package-only profiles (gnome → dconf-cli, cosmic → ddcutil) show up
           # in `bootstrap status`, not in `mise bootstrap dotfiles status`.
           pkgs="$(sandbox/mkhome.sh --profiles "${{ matrix.profiles }}" -- bootstrap status)"
